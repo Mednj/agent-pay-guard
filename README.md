@@ -132,8 +132,39 @@ For the full chain, start the Guard with `GUARD_APPROVAL_CODE` set and an empty 
 | `shop/` | Fake merchant |
 | `mcp-server/server.py` | The agent's three tools |
 
-## Next
+## Next: buying without you present
 
-- Passkey approval and automatic purchase when the price drops
+**Planned, not built yet.** Today, if the price is too high, you have to click "Check price again". The plan is to approve once and let the purchase happen later.
+
+### Who does what
+
+| Step | Who |
+|---|---|
+| Understand the request, find the product, propose it with your maximum | AI agent |
+| Confirm the product, the maximum and the expiry date | You |
+| Watch the price, check the rules, pay | Payment Guard |
+
+The agent's job ends with the proposal. No AI is involved when money moves, so nothing written on a shop page can influence that moment.
+
+### Automatic buying
+
+A timer in the Guard will ask the shop for a new signed quote every few minutes, for each approved purchase that is waiting.
+
+- Price above the maximum: keep waiting.
+- Price at or below the maximum: run every check again, then pay once.
+- Stop when the purchase is paid, cancelled or expired.
+
+It only works while the Guard is running.
+
+### Passkey approval
+
+A passkey, such as Windows Hello, will replace the approval code. The challenge it signs will be derived from the product, the shop, the maximum and the expiry date, so changing any of them breaks the signature. The mandate will then prove that you approved it, not only that the Guard recorded an approval.
+
+### Where the idea comes from
+
+AP2 describes a "human not present" mode: the user signs limits in advance, and the purchase happens later within them. There is one deliberate difference. In AP2, the shopping agent completes the purchase with its own key, and the other parties check it against the user's limits. Here, the agent has no key, and the Guard completes the purchase.
+
+### After that
+
 - Demo dashboard: purchases, refusals with their codes, and the audit log
 - Attack suite: hidden instructions, inflated prices, swapped merchants, replays
