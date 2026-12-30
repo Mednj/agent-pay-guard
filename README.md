@@ -80,6 +80,10 @@ The mandates are inspired by [AP2](https://github.com/google-agentic-commerce/AP
 | **Stripe sandbox** | `STRIPE_SECRET_KEY` is set to a sandbox key (`sk_test_` or `rk_test_`) | First choice. `STRIPE_PAYMENT_MODE=shared_token` pays with a token capped at the exact price, the idea behind [ACP](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol)'s delegated payments |
 | **ISO 8583 card host** | Always there, as second choice or on its own | Part of this project. It plays the issuing bank over TCP, with its own limits and test cards |
 
+Two purchases approved in the Guard, as they appear in the Stripe sandbox. Claude proposed Tidal Racer:
+
+![Stripe sandbox payments list: Tidal Racer (PS5) for 19.99 EUR and Orbit Salvage (PS5) for 27.99 EUR, both succeeded with the test card ending in 4242](docs/stripe-payments.png)
+
 ## Real offers from PS5 Deal Watcher
 
 [PS5 Deal Watcher](https://github.com/Mednj/ps5-deal-watcher) is my app that finds PS5 games on Dealabs, Leboncoin, Vinted and Easy Cash. Set `DEALS_URL` and `DEALS_TOKEN`, and its current deals become a shop in the Guard. The agent can also list them through that app's own MCP server.
