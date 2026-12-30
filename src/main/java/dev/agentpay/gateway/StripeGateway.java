@@ -19,23 +19,25 @@ import java.util.stream.Collectors;
 public final class StripeGateway implements PaymentGateway {
     public static final URI STRIPE = URI.create("https://api.stripe.com");
 
-    /** Shared payment tokens are a preview feature, so they need a preview version of the API. */
-    private static final String TOKEN_API_VERSION = "2026-09-30.preview";
     private static final Duration TOKEN_LIFE = Duration.ofHours(1);
 
     public enum Mode {
         /** The PaymentIntent names the test card directly. */
-        CARD("Stripe sandbox"),
+        CARD("Stripe sandbox", "2026-12-16.endive"),
         /**
          * A shared payment token is issued first, capped at the exact price and valid for one hour. The
-         * PaymentIntent only gets the token, so Stripe enforces the limit too, not just the Guard.
+         * PaymentIntent only gets the token, so Stripe enforces the limit too, not just the Guard. This is a
+         * preview feature, so it needs a preview version of the API.
          */
-        SHARED_TOKEN("Stripe sandbox, shared payment token");
+        SHARED_TOKEN("Stripe sandbox, shared payment token", "2026-09-30.preview");
 
         private final String label;
+        /** Always sent. Otherwise Stripe uses the account's default version, which differs per account. */
+        private final String apiVersion;
 
-        Mode(String label) {
+        Mode(String label, String apiVersion) {
             this.label = label;
+            this.apiVersion = apiVersion;
         }
     }
 
@@ -84,7 +86,8 @@ public final class StripeGateway implements PaymentGateway {
             } else {
                 form.put("payment_method", testPaymentMethod);
             }
-            form.put("payment_method_types[]", "card");
+            // Cards only. Without this, Stripe refuses error_on_requires_action.
+            form.put("allowed_payment_method_types[]", "card");
             form.put("confirm", "true");
             // Nobody is present to pass 3D Secure, so a payment that asks for it must fail, not stay half open.
             form.put("error_on_requires_action", "true");
@@ -114,16 +117,15 @@ public final class StripeGateway implements PaymentGateway {
 
     private Answer post(String path, Map<String, String> form, String idempotencyKey)
             throws IOException, InterruptedException {
-        HttpRequest.Builder request = HttpRequest.newBuilder(baseUrl.resolve(path))
+        HttpRequest request = HttpRequest.newBuilder(baseUrl.resolve(path))
                 .timeout(timeout)
                 .header("Authorization", "Bearer " + secretKey)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .header("Idempotency-Key", idempotencyKey)
-                .POST(HttpRequest.BodyPublishers.ofString(encode(form)));
-        if (mode == Mode.SHARED_TOKEN) {
-            request.header("Stripe-Version", TOKEN_API_VERSION);
-        }
-        HttpResponse<String> response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+                .header("Stripe-Version", mode.apiVersion)
+                .POST(HttpRequest.BodyPublishers.ofString(encode(form)))
+                .build();
+        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
         return new Answer(response.statusCode(), Json.readObject(response.body()));
     }
 
@@ -148,6 +150,10 @@ public final class StripeGateway implements PaymentGateway {
         boolean definite = status == 400 || status == 402 || status == 404;
         if (!definite || "idempotency_error".equals(error.path("type").asText())) {
             return new Unknown("Stripe answered HTTP " + status);
+        }
+        if (status != 402) {
+            // A mistake in our request, not a bank decision: only the message says which one.
+            System.err.println("Stripe answered HTTP " + status + ": " + error.path("message").asText("no message"));
         }
         String code = error.path("decline_code").asText(error.path("code").asText("http_" + status));
         return new Refused(code, status == 402 ? "The bank refused the payment" : message);
