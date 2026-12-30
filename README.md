@@ -4,6 +4,8 @@ An AI agent that can buy things, and a payment control layer that decides whethe
 
 The agent proposes a purchase. A human approves a maximum price. The Guard, plain Java code with no AI in it, checks every rule and is the only part that can reach the payment provider.
 
+In card terms: the agent can request a **card-not-present** purchase, but a separate authorization layer applies limits, velocity rules and duplicate checks, and answers with ISO 8583-style response codes.
+
 **Demo project: test money only.** It refuses Stripe live keys. The shop and its games are invented.
 
 ![The agent proposes through the MCP server, you approve a maximum, and the Payment Guard checks the rules and pays through the Stripe sandbox](docs/architecture.png)
@@ -18,6 +20,31 @@ The agent proposes a purchase. A human approves a maximum price. The Guard, plai
 6. If the price is too high, the approval stays valid and the purchase waits. For now, "Check price again" is a button.
 
 The mandates are inspired by [AP2](https://github.com/google-agentic-commerce/AP2). This is not an AP2 implementation and is not compatible with it.
+
+## If you work in payments
+
+The closest equivalents to what you already know, and where they stop being equivalent:
+
+| Payments concept | In this project | The difference |
+|---|---|---|
+| **Card-not-present (CNP)** | Every purchase is e-commerce: no chip, no terminal, no PIN | Sandbox only, with test cards |
+| **Authorization host** | The Guard approves or declines each request | It works for the buyer, before the payment reaches the PSP. The issuer still makes its own decision |
+| **ISO 8583 response codes (DE 39)** | Every refusal has one: 61, 65, 94... | Only the code meanings are reused. No ISO 8583 messages are exchanged |
+| **Limits and velocity rules** | Amount per purchase, 30-day budget, purchases per day | Per user, not per card or BIN |
+| **EMV cryptogram (ARQC)** | The signed mandate: proof bound to one purchase | An ARQC uses symmetric keys and covers an exact amount. The mandate uses ECDSA and covers a maximum |
+| **Tokenization** | Optional Stripe token, capped at the exact price for one hour | A PSP token, not a network token from VTS or MDES |
+| **Duplicate detection** | Idempotency key on the payment, single-use quotes | Replaces matching on STAN or RRN |
+| **Timeout handling** | Unknown outcome counts as spent, then the same request is repeated | A card switch would usually send a reversal (0400) instead |
+| **Authorization and capture** | Done in one step, close to a single-message flow | No separate capture, clearing or settlement logic |
+| **3-D Secure** | A payment that needs a challenge is declined, as nobody is there to answer it | Handling the challenge is not built |
+| **SCA and dynamic linking (PSD2)** | The planned passkey signs the shop and the maximum | Similar in spirit, not a compliance claim |
+| **PCI DSS scope** | No card number is ever entered, stored or sent, only Stripe's test references | |
+
+**Roles:** you are the cardholder, the fake shop is the merchant, and Stripe is the PSP. The agent is a new role: it initiates the purchase without being the payer.
+
+**Out of scope:** chargebacks, refunds, clearing, settlement and reconciliation.
+
+A "mandate" here has the AP2 meaning, a signed purchase approval. It is not a SEPA Direct Debit mandate.
 
 ## Run it
 
@@ -80,9 +107,9 @@ This covers ACP's delegated payment idea, not its checkout API. Stripe's sandbox
 
 If you change `GUARD_PORT`, `SHOP_PORT` or `GUARD_DATA`, give the MCP server matching `GUARD_URL`, `SHOP_URL` and `GUARD_AGENT_TOKEN_FILE` values.
 
-## The rules
+## Authorization rules
 
-Refusal codes follow the meaning of ISO 8583 response codes.
+Refusal codes follow the meaning of ISO 8583 response codes (data element 39). `00`, approved, is not shown: an approved purchase simply becomes `PAID`.
 
 | Code | Refused because |
 |---|---|
