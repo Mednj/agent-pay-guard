@@ -195,3 +195,5 @@ AP2 describes a "human not present" mode: the user signs limits in advance, and 
 
 - Demo dashboard: purchases, refusals with their codes, and the audit log
 - Attack suite: hidden instructions, inflated prices, swapped merchants, replays
+
+The Claude and Stripe logos in the diagram belong to their owners. This project is not affiliated with Anthropic or Stripe.
