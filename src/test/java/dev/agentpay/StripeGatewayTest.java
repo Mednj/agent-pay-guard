@@ -14,12 +14,15 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
 /** Runs against a local imitation of Stripe's answers, not against Stripe. */
 public class StripeGatewayTest {
+    private static final Instant START = Instant.ofEpochSecond(1_800_000_000);
+
     private HttpServer server;
     private volatile int status;
     private volatile String body;
@@ -49,8 +52,8 @@ public class StripeGatewayTest {
         this.status = status;
         this.body = body;
         URI url = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
-        return new StripeGateway(url, "sk_test_x", "pm_card_visa", Duration.ofSeconds(2))
-                .charge(new PaymentGateway.Charge("mnd_1", 2799, "eur", "Orbit & more", "pur_1"));
+        return new StripeGateway(url, "sk_test_x", "pm_card_visa", StripeGateway.Mode.CARD, Duration.ofSeconds(2))
+                .charge(new PaymentGateway.Charge("mnd_1", 2799, "eur", "Orbit & more", "pur_1", START));
     }
 
     @Test
@@ -86,7 +89,7 @@ public class StripeGatewayTest {
     public void refusesLiveKeys() {
         for (String key : new String[] {"sk_live_x", "rk_live_x", "x"}) {
             assertThrows(IllegalArgumentException.class,
-                    () -> new StripeGateway(StripeGateway.STRIPE, key, "pm_card_visa", Duration.ofSeconds(1)));
+                    () -> new StripeGateway(StripeGateway.STRIPE, key, "pm_card_visa", StripeGateway.Mode.CARD, Duration.ofSeconds(1)));
         }
     }
 }
