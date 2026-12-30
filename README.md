@@ -1,0 +1,129 @@
+# Agent Pay Guard
+
+An AI agent that can buy things, and a payment control layer that decides whether it may.
+
+The agent proposes a purchase. A human approves a maximum price. The Guard, plain Java code with no AI in it, checks every rule and is the only part that can reach the payment provider.
+
+**Demo project: test money only.** It refuses Stripe live keys. The shop and its games are invented.
+
+![Architecture](docs/architecture.png)
+
+## How a purchase works
+
+1. The agent searches the shop and proposes a product with a maximum price.
+2. The Guard reads the title and price from the shop itself, not from the agent.
+3. The human opens the approval page and enters the approval code.
+4. The Guard signs a **mandate**: this product, this shop, this maximum, until this date, once.
+5. It asks the shop for a signed **quote**, checks it against the mandate and the spending rules, then pays the quoted price.
+6. If the price is too high, the approval stays valid and the purchase waits. For now, "Check price again" is a button.
+
+The mandates are inspired by [AP2](https://github.com/google-agentic-commerce/AP2). This is not an AP2 implementation and is not compatible with it.
+
+## Run it
+
+You need Java 17 or later and Python 3.10 or later.
+
+```
+./gradlew run            # Windows: gradlew.bat run
+```
+
+The console shows the Guard's address and the approval code, which changes at each start.
+
+Then install the MCP server:
+
+```
+python -m venv .venv
+.venv/bin/pip install -r mcp-server/requirements.txt      # Windows: .venv\Scripts\pip
+```
+
+Add it to Claude Desktop's configuration, with your own paths:
+
+```json
+{
+  "mcpServers": {
+    "agent-pay-guard": {
+      "command": "C:\\path\\to\\agent-pay-guard\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\path\\to\\agent-pay-guard\\mcp-server\\server.py"]
+    }
+  }
+}
+```
+
+Try: *"Find me the Orbit Salvage game and buy it if it costs less than 30 euros."*
+
+To simulate a price drop:
+
+```
+curl -X POST http://127.0.0.1:8081/demo/price -d '{"sku":"ps5-lantern","amount_cents":2900}'
+```
+
+### With the Stripe sandbox
+
+Without a key, payments go to a built-in simulator. To use Stripe, set `STRIPE_SECRET_KEY` to a sandbox key (`sk_test_` or `rk_test_`) before starting the Guard. To see a refusal, also set `STRIPE_TEST_PAYMENT_METHOD=pm_card_visa_chargeDeclined`.
+
+| Variable | Default |
+|---|---|
+| `STRIPE_SECRET_KEY` | none: uses the simulator |
+| `STRIPE_TEST_PAYMENT_METHOD` | `pm_card_visa` |
+| `GUARD_APPROVAL_CODE` | random at each start |
+| `GUARD_PORT`, `SHOP_PORT` | `8080`, `8081` |
+| `GUARD_DATA` | `data` |
+
+If you change `GUARD_PORT`, `SHOP_PORT` or `GUARD_DATA`, give the MCP server matching `GUARD_URL`, `SHOP_URL` and `GUARD_AGENT_TOKEN_FILE` values.
+
+## The rules
+
+Refusal codes follow the meaning of ISO 8583 response codes.
+
+| Code | Refused because |
+|---|---|
+| 03 | Unknown merchant, or a quote from another one |
+| 13 | Invalid amount or currency |
+| 54 | Approval expired, or validity outside 1 hour to 30 days |
+| 61 | Above 100 EUR per purchase, or 150 EUR over 30 days |
+| 63 | Invalid signature, different product, or expired quote |
+| 65 | More than 3 purchases a day, 5 pending approvals or 30 proposals an hour |
+| 94 | Quote already used, or product already in an open purchase |
+
+The limits are in `Policy.DEFAULT`.
+
+## When a payment gets no answer
+
+A timeout does not mean the payment failed. The purchase becomes `PAYMENT_UNKNOWN`, **counts as spent**, and can be retried with the same idempotency key, so the provider charges at most once. The event is written to disk before the call, so a crash in the middle is recovered the same way. After 23 hours a retry is refused, because Stripe may have forgotten the key.
+
+## Audit log
+
+`data/audit.log` is the only storage. Each line includes a hash of the one before, and the Guard refuses to start if the chain is broken.
+
+## Known limits
+
+- **The approval code is a stand-in for a passkey.** The Guard holds the mandate key, so a mandate proves that the Guard recorded an approval, not that the human signed it.
+- **An agent with access to your files or screen is outside the protection.** It could read the signing key or see the code. Give it only the MCP server.
+- **The audit log detects edits, not a full rewrite.** Someone who controls the file can recompute every hash, or cut lines off the end.
+- **The Stripe adapter is tested against a local imitation of Stripe's answers.**
+
+## Tests
+
+```
+./gradlew test
+```
+
+For the full chain, start the Guard with `GUARD_APPROVAL_CODE` set and an empty data folder, then run `scripts/e2e.py` with the same variable. CI runs both.
+
+## Code map
+
+| Path | Role |
+|---|---|
+| `core/Policy.java` | Spending rules, as pure functions |
+| `core/PurchaseService.java` | Purchase life cycle and locking |
+| `core/Mandate.java`, `Quote.java`, `Jws.java` | Signed approvals and offers |
+| `core/EventLog.java` | Audit log and storage |
+| `gateway/` | Stripe sandbox and simulator |
+| `web/` | HTTP and approval page, separate from the rules |
+| `shop/` | Fake merchant |
+| `mcp-server/server.py` | The agent's three tools |
+
+## Next
+
+- Passkey approval and automatic purchase when the price drops
+- Attack suite: hidden instructions, inflated prices, swapped merchants, replays
