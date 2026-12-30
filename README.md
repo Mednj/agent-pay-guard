@@ -27,7 +27,7 @@ You need Java 17 or later and Python 3.10 or later.
 ./gradlew run            # Windows: gradlew.bat run
 ```
 
-**On Windows, for a quick look:** double-click `start-windows.bat`. It builds the project, starts the Guard in its own window and runs `scripts/demo_agent.py`, a script that plays the agent's part through the real MCP server.
+**On Windows, for a quick look:** double-click `start-windows.bat`. It builds the project and starts the Guard in its own window. Then connect an agent as shown below, or double-click `demo-windows.bat` for a script that plays the agent's part through the real MCP server.
 
 The console shows the Guard's address and the approval code, which changes at each start. Type the code by hand: Ctrl+C there stops the Guard.
 
