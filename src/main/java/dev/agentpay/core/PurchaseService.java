@@ -233,7 +233,8 @@ public final class PurchaseService {
 
     /** Same mandate, same key: however often this is sent, the provider charges at most once. */
     private static PaymentGateway.Charge charge(Purchase p, Mandate mandate) {
-        return new PaymentGateway.Charge(mandate.id(), p.amount(), p.currency(), p.title(), p.id());
+        return new PaymentGateway.Charge(mandate.id(), p.amount(), p.currency(), p.title(), p.id(),
+                p.paymentStartedAt());
     }
 
     private Purchase settle(String id, PaymentGateway.Charge charge) {
