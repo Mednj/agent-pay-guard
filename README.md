@@ -6,7 +6,7 @@ The agent proposes a purchase. A human approves a maximum price. The Guard, plai
 
 **Demo project: test money only.** It refuses Stripe live keys. The shop and its games are invented.
 
-![Architecture](docs/architecture.png)
+![The agent proposes through the MCP server, you approve a maximum, and the Payment Guard checks the rules and pays through the Stripe sandbox](docs/architecture.png)
 
 ## How a purchase works
 
