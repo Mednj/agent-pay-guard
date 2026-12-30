@@ -3,6 +3,11 @@ setlocal
 title Agent Pay Guard - setup
 cd /d "%~dp0"
 
+curl -s -f -o nul http://127.0.0.1:8080/health && (
+  echo Something already runs on port 8080, probably another Guard. Close its window first.
+  goto end
+)
+
 rem Uses the Java 17 that IntelliJ installs, if there is one. Otherwise JAVA_HOME, then PATH.
 for /d %%J in ("%USERPROFILE%\.jdks\corretto-17*") do set "JAVA_HOME=%%J"
 if defined JAVA_HOME (echo Java: %JAVA_HOME%) else (echo Java: the one on your PATH, which must be 17 or later)
@@ -31,8 +36,12 @@ timeout /t 1 /nobreak > nul
 goto wait
 
 :ready
-echo The Guard is ready. Ask Claude to buy something.
-echo To see the scripted demo instead, run demo-windows.bat
+if defined GUARD_TOUR (
+  .venv\Scripts\python.exe scripts\demo_tour.py
+  goto end
+)
+echo The Guard is ready: http://127.0.0.1:8080
+echo Ask Claude to buy something. For the guided demo, close both windows and run demo-windows.bat
 goto end
 
 :failed

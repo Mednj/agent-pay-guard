@@ -137,7 +137,7 @@ public final class StripeGateway implements PaymentGateway {
         return switch (state) {
             case "succeeded" -> new Paid(answer.body().path("id").asText());
             case "requires_payment_method", "requires_action", "canceled" ->
-                    new Refused(state, "Stripe did not complete the payment");
+                    new Refused(state, "Stripe did not complete the payment", false);
             default -> new Unknown("Stripe has not finished the payment");
         };
     }
@@ -156,7 +156,7 @@ public final class StripeGateway implements PaymentGateway {
             System.err.println("Stripe answered HTTP " + status + ": " + error.path("message").asText("no message"));
         }
         String code = error.path("decline_code").asText(error.path("code").asText("http_" + status));
-        return new Refused(code, status == 402 ? "The bank refused the payment" : message);
+        return new Refused(code, status == 402 ? "The bank refused the payment" : message, status != 402);
     }
 
     private static String encode(Map<String, String> form) {

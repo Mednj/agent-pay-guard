@@ -1,7 +1,10 @@
 @echo off
-rem Plays the agent without an AI. Run start-windows.bat first.
-title Agent Pay Guard - scripted demo
+rem Guided demo with its own empty data folder and the local card host. Your usual data is not touched.
+setlocal
 cd /d "%~dp0"
-.venv\Scripts\python.exe scripts\demo_agent.py
-echo.
-pause
+set "STRIPE_SECRET_KEY="
+set "GUARD_DATA=data-demo"
+set "WATCH_SECONDS=2"
+set "GUARD_TOUR=1"
+if exist data-demo rmdir /s /q data-demo
+call start-windows.bat

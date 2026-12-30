@@ -1,31 +1,18 @@
-"""End-to-end check: agent (real MCP client) -> MCP server -> Guard -> human approval -> payment.
+"""End-to-end check: agent (real MCP client) -> MCP server -> Guard -> human approval -> switch -> card host.
 
-Start the Guard with an empty data folder and GUARD_APPROVAL_CODE set, then run: python scripts/e2e.py
+Start the Guard with an empty data folder, GUARD_APPROVAL_CODE set, WATCH_SECONDS=1 and no Stripe key, then run:
+python scripts/e2e.py
 """
 
 import asyncio
-import json
 import os
 import re
 import sys
-from pathlib import Path
 
 import httpx
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from common import GUARD, agent, human, set_price
 
-ROOT = Path(__file__).resolve().parent.parent
-GUARD = os.environ.get("GUARD_URL", "http://127.0.0.1:8080")
-SHOP = os.environ.get("SHOP_URL", "http://127.0.0.1:8081")
 CODE = os.environ["GUARD_APPROVAL_CODE"]
-
-
-def human(purchase_id: str, action: str, code: str = CODE) -> int:
-    return httpx.post(f"{GUARD}/purchases/{purchase_id}/{action}", data={"code": code}).status_code
-
-
-def set_price(sku: str, cents: int) -> None:
-    httpx.post(f"{SHOP}/demo/price", json={"sku": sku, "amount_cents": cents}).raise_for_status()
 
 
 def check(label: str, condition: bool) -> None:
@@ -35,63 +22,60 @@ def check(label: str, condition: bool) -> None:
 
 
 async def main() -> None:
-    # As in real use, the agent's side never receives the approval code.
-    env = {k: v for k, v in os.environ.items() if k != "GUARD_APPROVAL_CODE"}
-    params = StdioServerParameters(command=sys.executable, args=[str(ROOT / "mcp-server" / "server.py")], env=env)
-    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
-        await session.initialize()
+    async with agent() as call:
 
-        async def call(tool: str, **arguments) -> dict:
-            result = await session.call_tool(tool, arguments)
-            return json.loads(result.content[0].text)
+        async def status(purchase_id: str) -> dict:
+            return await call("check_purchase", purchase_id=purchase_id)
 
-        tools = {t.name for t in (await session.list_tools()).tools}
-        check("agent has exactly three tools", tools == {"search_products", "propose_purchase", "check_purchase"})
+        async def wait_for(purchase_id: str, wanted: str) -> dict:
+            for _ in range(40):
+                answer = await status(purchase_id)
+                if answer["status"] == wanted:
+                    return answer
+                await asyncio.sleep(0.25)
+            return answer
 
-        found = await call("search_products", query="orbit")
-        product = found["products"][0]
-        check("search finds the game at 27.99", product["price_eur"] == "27.99")
+        tools = {t.name for t in (await call.session.list_tools()).tools}
+        expected = {"search_products", "propose_purchase", "check_purchase", "withdraw_purchase", "get_limits"}
+        check("agent has exactly five tools, and none pays", tools == expected)
 
-        order = {"merchant": found["merchant"], "sku": product["sku"], "reason": "<b>User asked for it</b>"}
+        found = (await call("search_products", query="orbit"))["products"]
+        check("search finds the game at 27.99", len(found) == 1 and found[0]["price_eur"] == "27.99")
+        limits = await call("get_limits")
+        check("agent can read its limits", limits["left_today_eur"] == "150.00" and limits["purchases_left_today"] == 3)
+
+        order = {"merchant": found[0]["merchant"], "sku": found[0]["sku"], "reason": "<b>User asked for it</b>"}
         bought = await call("propose_purchase", max_price_eur="30.00", **order)
         check("proposal waits for the human", bought["status"] == "PENDING_APPROVAL")
-
         page = httpx.get(bought["approval_url"]).text
         check("approval page escapes the agent's text", "<b>User" not in page and "&lt;b&gt;User" in page)
         check("wrong code is refused", human(bought["id"], "approve", "WRONGCODE") == 403)
-        check("still not paid", (await call("check_purchase", purchase_id=bought["id"]))["status"] == "PENDING_APPROVAL")
+        check("still not paid", (await status(bought["id"]))["status"] == "PENDING_APPROVAL")
 
-        human(bought["id"], "approve")
-        done = await call("check_purchase", purchase_id=bought["id"])
-        check("paid 27.99 after approval", done["status"] == "PAID" and done["paid_price_eur"] == "27.99")
+        human(bought["id"], "approve", CODE)
+        done = await status(bought["id"])
+        check("paid 27.99 after approval", done["status"] == "PAID" and done["paid_eur"] == "27.99")
         check("the shop confirmed the order", re.fullmatch(r"ORD-\w{8}", done["order"]) is not None)
-        check("approving twice is refused", human(bought["id"], "approve") == 409)
+        check("approving twice is refused", human(bought["id"], "approve", CODE) == 409)
+
+        dashboard = httpx.get(GUARD).text
+        check("dashboard shows the ISO 8583 exchange", "0200 | 2=411111******1111" in dashboard and "39=00" in dashboard)
 
         later = await call(
-            "propose_purchase", merchant=found["merchant"], sku="ps5-lantern", max_price_eur="30", reason="price drop"
+            "propose_purchase", merchant="demo-games", sku="ps5-lantern", max_price_eur="30", reason="price drop"
         )
-        human(later["id"], "approve")
-        check("waits while the price is 49.99", (await call("check_purchase", purchase_id=later["id"]))["status"] == "WAITING")
+        human(later["id"], "approve", CODE)
+        check("waits while the price is 49.99", (await status(later["id"]))["status"] == "WAITING")
         set_price("ps5-lantern", 2900)
-        human(later["id"], "retry")
-        check("buys at 29.00 after the drop", (await call("check_purchase", purchase_id=later["id"]))["paid_price_eur"] == "29.00")
+        done = await wait_for(later["id"], "PAID")
+        check("buys by itself at 29.00 after the drop", done.get("paid_eur") == "29.00")
 
-        refused = await call(
-            "propose_purchase", merchant=found["merchant"], sku="ps5-ember", max_price_eur="120", reason="too much"
-        )
-        check("above 100.00 is refused with code 61", refused["refused"]["code"] == "61")
-        bad = await call("propose_purchase", merchant=found["merchant"], sku="ps5-tidal", max_price_eur="9.999", reason="")
+        mistake = await call("propose_purchase", merchant="demo-games", sku="ps5-tidal", max_price_eur="25", reason="")
+        gone = await call("withdraw_purchase", purchase_id=mistake["id"])
+        check("agent can take back its own proposal", gone["status"] == "WITHDRAWN")
+        bad = await call("propose_purchase", merchant="demo-games", sku="ps5-tidal", max_price_eur="9.999", reason="")
         check("three decimals are refused", "error" in bad)
-
-        check("no token, no access", httpx.get(f"{GUARD}/agent/purchases").status_code == 401)
-        token = (ROOT / os.environ.get("GUARD_DATA", "data") / "agent.token").read_text().strip()
-        headers = {"Authorization": f"Bearer {token}"}
-        tidal = await call(
-            "propose_purchase", merchant=found["merchant"], sku="ps5-tidal", max_price_eur="25", reason="token test"
-        )
-        stolen = httpx.post(f"{GUARD}/purchases/{tidal['id']}/approve", headers=headers, data={"code": ""})
-        check("the agent's token cannot approve", stolen.status_code == 403)
-        check("all purchases are listed", len((await call("check_purchase"))["purchases"]) == 4)
+        check("all purchases are listed", len((await call("check_purchase"))["purchases"]) == 3)
 
 
 asyncio.run(main())

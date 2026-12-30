@@ -1,7 +1,8 @@
 .gradle/
 build/
-data/
+data*/
 .env
 __pycache__/
 .venv/
 setup.log
+limits.properties

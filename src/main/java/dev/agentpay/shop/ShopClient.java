@@ -20,12 +20,14 @@ public final class ShopClient implements Merchant {
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private final String id;
     private final String name;
+    private final String mcc;
     private final URI baseUrl;
     private final PublicKey publicKey;
 
-    public ShopClient(String id, String name, URI baseUrl, PublicKey publicKey) {
+    public ShopClient(String id, String name, String mcc, URI baseUrl, PublicKey publicKey) {
         this.id = id;
         this.name = name;
+        this.mcc = mcc;
         this.baseUrl = baseUrl;
         this.publicKey = publicKey;
     }
@@ -38,6 +40,15 @@ public final class ShopClient implements Merchant {
     @Override
     public String name() {
         return name;
+    }
+
+    @Override
+    public String mcc() {
+        return mcc;
+    }
+
+    public URI baseUrl() {
+        return baseUrl;
     }
 
     @Override

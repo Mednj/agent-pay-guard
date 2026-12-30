@@ -9,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -19,7 +20,12 @@ public final class Http {
 
     private Http() {}
 
-    public record Request(String method, String path, Map<String, String> query, String authorization, String body) {}
+    public record Request(String method, String path, Map<String, String> query, Map<String, String> headers, String body) {
+        /** Null when absent. A header sent twice is treated as absent, so that nobody can hide behind the other. */
+        public String header(String name) {
+            return headers.get(name.toLowerCase(Locale.ROOT));
+        }
+    }
 
     public record Response(int status, String contentType, String body) {
         public static Response json(int status, JsonNode body) {
@@ -95,6 +101,16 @@ public final class Http {
         }
     }
 
+    private static Map<String, String> headers(HttpExchange exchange) {
+        Map<String, String> headers = new HashMap<>();
+        exchange.getRequestHeaders().forEach((name, values) -> {
+            if (values.size() == 1) {
+                headers.put(name.toLowerCase(Locale.ROOT), values.get(0));
+            }
+        });
+        return headers;
+    }
+
     private static Response respond(HttpExchange exchange, Handler handler) {
         try {
             byte[] body = exchange.getRequestBody().readNBytes(MAX_BODY_BYTES + 1);
@@ -103,7 +119,7 @@ public final class Http {
             }
             return handler.handle(new Request(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
                     parseForm(exchange.getRequestURI().getRawQuery()),
-                    exchange.getRequestHeaders().getFirst("Authorization"),
+                    headers(exchange),
                     new String(body, StandardCharsets.UTF_8)));
         } catch (IllegalArgumentException e) {
             return Response.error(400, e.getMessage());

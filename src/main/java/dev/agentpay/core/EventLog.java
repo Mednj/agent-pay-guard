@@ -12,7 +12,9 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HexFormat;
 import java.util.List;
 
@@ -25,7 +27,14 @@ public final class EventLog implements AutoCloseable {
     private static final String GENESIS = "0".repeat(64);
 
     private final FileChannel channel;
+    private static final int KEPT = 50;
+
+    /** For the dashboard. */
+    public record Entry(long at, String type, String hash) {}
+
     private final List<ObjectNode> history = new ArrayList<>();
+    private final Deque<Entry> latest = new ArrayDeque<>();
+    private int size;
     private String lastHash = GENESIS;
 
     public EventLog(Path file) throws IOException {
@@ -43,6 +52,23 @@ public final class EventLog implements AutoCloseable {
     /** Events found at start-up. */
     public List<ObjectNode> history() {
         return List.copyOf(history);
+    }
+
+    public synchronized int size() {
+        return size;
+    }
+
+    /** Newest first. */
+    public synchronized List<Entry> latest(int count) {
+        return latest.stream().limit(count).toList();
+    }
+
+    private void remember(ObjectNode event, String hash) {
+        size++;
+        latest.addFirst(new Entry(event.path("at").asLong(), event.path("type").asText(), hash));
+        if (latest.size() > KEPT) {
+            latest.removeLast();
+        }
     }
 
     /** Returns only once the event is on disk, so a payment is never started without a trace. */
@@ -66,6 +92,7 @@ public final class EventLog implements AutoCloseable {
             throw new UncheckedIOException("Cannot write the audit log", e);
         }
         lastHash = hash;
+        remember(event, hash);
     }
 
     private void lock(Path file) throws IOException {
@@ -96,6 +123,7 @@ public final class EventLog implements AutoCloseable {
             }
             history.add(Json.readObject(line.substring(tab + 1)));
             lastHash = line.substring(0, tab);
+            remember(history.get(history.size() - 1), lastHash);
         }
         if (start < content.length()) {
             // A crash cut the last write short. append() never returned for it, so nothing relied on it.

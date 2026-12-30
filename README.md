@@ -2,70 +2,50 @@
 
 An AI agent that can buy things, and a payment control layer that decides whether it may.
 
-The agent proposes a purchase. A human approves a maximum price. The Guard, plain Java code with no AI in it, checks every rule and is the only part that can reach the payment provider.
+The agent proposes a purchase. A human approves a maximum price. The **Payment Guard**, plain Java code with no AI in it, checks every rule, chooses a payment provider and pays.
 
-In card terms: the agent can request a **card-not-present** purchase, but a separate authorization layer applies limits, velocity rules and duplicate checks, and answers with ISO 8583-style response codes.
+In card terms: the agent can request a **card-not-present** purchase, but it goes through an **authorization layer** (limits, velocity, merchant categories) and a **payment switch** (provider limits, failover), with ISO 8583 response codes and reversals.
 
-**Demo project: test money only.** It refuses Stripe live keys. The shop and its games are invented.
+**Demo project: test money only.** It refuses Stripe live keys. The demo shops and games are invented.
 
-![The agent proposes through the MCP server, you approve a maximum, and the Payment Guard checks the rules and pays through the Stripe sandbox](docs/architecture.png)
+![The agent proposes through the MCP server, you approve a maximum, the Payment Guard authorizes, and the payment switch pays through the Stripe sandbox or an ISO 8583 test card host](docs/architecture.png)
 
-## How a purchase works
+## What it shows
 
-1. The agent searches the shop and proposes a product with a maximum price.
-2. The Guard reads the title and price from the shop itself, not from the agent.
-3. The human opens the approval page and enters the approval code.
-4. The Guard signs a **mandate**: this product, this shop, this maximum, until this date, once.
-5. It asks the shop for a signed **quote**, checks it against the mandate and the spending rules, then pays the quoted price.
-6. If the price is too high, the approval stays valid and the purchase waits. For now, "Check price again" is a button.
+| Question | Answer in this project |
+|---|---|
+| What if the AI is tricked? | It can only propose. A hidden instruction on a shop page leads to a refusal, code 57 |
+| What if the shop lies? | Prices are signed, and compared with what the human approved |
+| What if the price drops tomorrow? | The Guard buys by itself, inside the approval and stricter limits |
+| What if the bank's answer is lost? | It sends an ISO 8583 reversal. Without proof, the money counts as spent |
+| What if a provider is down? | The switch tries the next one, but only when nothing was charged |
+| Can anyone check afterwards? | Every decision and every rule result is in a hash-chained log |
 
-The mandates are inspired by [AP2](https://github.com/google-agentic-commerce/AP2). This is not an AP2 implementation and is not compatible with it.
+The attack suite plays **19 attacks** against a running Guard, and the build fails if one works: [results](docs/security.md).
 
-## If you work in payments
+![Dashboard with purchases, refusal codes, limits, the payment switch, ISO 8583 messages and the audit log](docs/dashboard.png)
 
-The closest equivalents to what you already know, and where they stop being equivalent:
-
-| Payments concept | In this project | The difference |
-|---|---|---|
-| **Card-not-present (CNP)** | Every purchase is e-commerce: no chip, no terminal, no PIN | Sandbox only, with test cards |
-| **Authorization host** | The Guard approves or declines each request | It works for the buyer, before the payment reaches the PSP. The issuer still makes its own decision |
-| **ISO 8583 response codes (DE 39)** | Every refusal has one: 61, 65, 94... | Only the code meanings are reused. No ISO 8583 messages are exchanged |
-| **Limits and velocity rules** | Amount per purchase, 30-day budget, purchases per day | Per user, not per card or BIN |
-| **EMV cryptogram (ARQC)** | The signed mandate: proof bound to one purchase | An ARQC uses symmetric keys and covers an exact amount. The mandate uses ECDSA and covers a maximum |
-| **Tokenization** | Optional Stripe token, capped at the exact price for one hour | A PSP token, not a network token from VTS or MDES |
-| **Duplicate detection** | Idempotency key on the payment, single-use quotes | Replaces matching on STAN or RRN |
-| **Timeout handling** | Unknown outcome counts as spent, then the same request is repeated | A card switch would usually send a reversal (0400) instead |
-| **Authorization and capture** | Done in one step, close to a single-message flow | No separate capture, clearing or settlement logic |
-| **3-D Secure** | A payment that needs a challenge is declined, as nobody is there to answer it | Handling the challenge is not built |
-| **SCA and dynamic linking (PSD2)** | The planned passkey signs the shop and the maximum | Similar in spirit, not a compliance claim |
-| **PCI DSS scope** | No card number is ever entered, stored or sent, only Stripe's test references | |
-
-**Roles:** you are the cardholder, the fake shop is the merchant, and Stripe is the PSP. The agent is a new role: it initiates the purchase without being the payer.
-
-**Out of scope:** chargebacks, refunds, clearing, settlement and reconciliation.
-
-A "mandate" here has the AP2 meaning, a signed purchase approval. It is not a SEPA Direct Debit mandate.
-
-## Run it
+## Try it
 
 You need Java 17 or later and Python 3.10 or later.
 
-```
-./gradlew run            # Windows: gradlew.bat run
-```
+**On Windows:** double-click `demo-windows.bat` for a guided demo of about five minutes. A script plays the agent through the real MCP server, and you play the user.
 
-**On Windows, for a quick look:** double-click `start-windows.bat`. It builds the project and starts the Guard in its own window. Then connect an agent as shown below, or double-click `demo-windows.bat` for a script that plays the agent's part through the real MCP server.
-
-The console shows the Guard's address and the approval code, which changes at each start. Type the code by hand: Ctrl+C there stops the Guard.
-
-Then install the MCP server:
+**On Linux or macOS:**
 
 ```
-python -m venv .venv
-.venv/bin/pip install -r mcp-server/requirements.txt      # Windows: .venv\Scripts\pip
+./gradlew installDist
+python -m venv .venv && .venv/bin/pip install -r mcp-server/requirements.txt
+GUARD_DATA=data-demo WATCH_SECONDS=2 build/install/agent-pay-guard/bin/agent-pay-guard
+# in another terminal:
+GUARD_DATA=data-demo .venv/bin/python scripts/demo_tour.py
 ```
 
-Add it to Claude Desktop's configuration, with your own paths:
+The dashboard is at http://127.0.0.1:8080. The approval code is in the Guard's window and changes at each start. Type it by hand: Ctrl+C there stops the Guard.
+
+### With Claude
+
+Start the Guard (`start-windows.bat`, or `./gradlew run`), then add the MCP server to Claude Desktop's configuration, with your own paths:
 
 ```json
 {
@@ -80,63 +60,63 @@ Add it to Claude Desktop's configuration, with your own paths:
 
 Try: *"Find me the Orbit Salvage game and buy it if it costs less than 30 euros."*
 
-To simulate a price drop:
+The agent has five tools: search, propose, check, withdraw its own proposal, and read the limits. None of them pays.
 
-```
-curl -X POST http://127.0.0.1:8081/demo/price -d '{"sku":"ps5-lantern","amount_cents":2900}'
-```
+## How a purchase works
 
-### With the Stripe sandbox
+1. The agent proposes a product with a maximum price. Its request is signed with its own key.
+2. The Guard reads the title and price from the shop itself, not from the agent, and refuses early if a limit would be broken.
+3. The human enters the approval code. The Guard signs a **mandate**: this product, this shop, this maximum, until this date, once.
+4. The Guard asks the shop for a signed **quote** and checks it against the mandate and every limit.
+5. The switch picks a provider. The payment is written to the log, then sent.
+6. If the price is above the maximum, the approval stays valid. The Guard asks for a new quote every 30 seconds and buys when the price is right.
 
-Without a key, payments go to a built-in simulator. To use Stripe, set `STRIPE_SECRET_KEY` to a sandbox key (`sk_test_` or `rk_test_`) before starting the Guard. To see a refusal, also set `STRIPE_TEST_PAYMENT_METHOD=pm_card_visa_chargeDeclined`.
+The mandates are inspired by [AP2](https://github.com/google-agentic-commerce/AP2). This is not an AP2 implementation and is not compatible with it.
 
-### With shared payment tokens
+## Payment providers
 
-Set `STRIPE_PAYMENT_MODE=shared_token` to pay the way [ACP](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol), the protocol from OpenAI and Stripe, delegates payments. For each approved purchase, the Guard first gets a [shared payment token](https://docs.stripe.com/agentic-commerce/concepts/shared-payment-tokens) capped at the exact price and valid for one hour, then pays with that token instead of the card. The limit is then enforced twice: by the Guard, and by Stripe.
+| Provider | Used when | Notes |
+|---|---|---|
+| **Stripe sandbox** | `STRIPE_SECRET_KEY` is set to a sandbox key (`sk_test_` or `rk_test_`) | First choice. `STRIPE_PAYMENT_MODE=shared_token` pays with a token capped at the exact price, the idea behind [ACP](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol)'s delegated payments |
+| **ISO 8583 card host** | Always there, as second choice or on its own | Part of this project. It plays the issuing bank over TCP, with its own limits and test cards |
 
-This covers ACP's delegated payment idea, not its checkout API. Stripe's sandbox helper plays the buyer's side and one Stripe account plays both roles; in production, the shop would charge the token itself. It is a Stripe preview feature and may need a [Stripe profile](https://docs.stripe.com/get-started/account/profile) on your account.
+## Real offers from PS5 Deal Watcher
+
+[PS5 Deal Watcher](https://github.com/Mednj/ps5-deal-watcher) is my app that finds PS5 games on Dealabs, Leboncoin, Vinted and Easy Cash. Set `DEALS_URL` and `DEALS_TOKEN`, and its current deals become a shop in the Guard. The agent can also list them through that app's own MCP server.
+
+The Guard follows the real price and pays **with test money**. These sellers cannot be paid through a sandbox, so the order says so and gives you the original link, where you buy it yourself. If the watcher stops answering, nothing is bought at an old price.
+
+## Settings
 
 | Variable | Default |
 |---|---|
-| `STRIPE_SECRET_KEY` | none: uses the simulator |
+| `STRIPE_SECRET_KEY` | none: uses the card host only |
 | `STRIPE_PAYMENT_MODE` | `card` (or `shared_token`) |
-| `STRIPE_TEST_PAYMENT_METHOD` | `pm_card_visa` |
+| `STRIPE_TEST_PAYMENT_METHOD` | `pm_card_visa`. Use `pm_card_visa_chargeDeclined` to see a refusal |
+| `TEST_CARD` | `active` (or `low-balance`, `blocked`, `expired`), for the card host |
+| `DEALS_URL`, `DEALS_TOKEN` | none: PS5 Deal Watcher is off |
+| `WATCH_SECONDS` | `30`, between two price checks |
 | `GUARD_APPROVAL_CODE` | random at each start |
-| `GUARD_PORT`, `SHOP_PORT` | `8080`, `8081` |
 | `GUARD_DATA` | `data` |
+| `GUARD_PORT`, `SHOP_PORT`, `SHOP2_PORT`, `DEALS_PORT` | `8080` to `8083` |
+| `DEMO_PORT`, `CARD_HOST_PORT` | `8090`, `8583` |
 
-If you change `GUARD_PORT`, `SHOP_PORT` or `GUARD_DATA`, give the MCP server matching `GUARD_URL`, `SHOP_URL` and `GUARD_AGENT_TOKEN_FILE` values.
+Spending limits are in a file: copy `limits.example.properties` to `limits.properties`. If you change `GUARD_PORT` or `GUARD_DATA`, give the MCP server matching `GUARD_URL` and `AGENT_KEY_FILE` values.
 
-## Authorization rules
+## Documentation
 
-Refusal codes follow the meaning of ISO 8583 response codes (data element 39). `00`, approved, is not shown: an approved purchase simply becomes `PAID`.
-
-| Code | Refused because |
-|---|---|
-| 03 | Unknown merchant, or a quote from another one |
-| 13 | Invalid amount or currency |
-| 54 | Approval expired, or validity outside 1 hour to 30 days |
-| 61 | Above 100 EUR per purchase, or 150 EUR over 30 days |
-| 63 | Invalid signature, different product, or expired quote |
-| 65 | More than 3 purchases a day, 5 pending approvals or 30 proposals an hour |
-| 94 | Quote already used, or product already in an open purchase |
-
-The limits are in `Policy.DEFAULT`.
-
-## When a payment gets no answer
-
-A timeout does not mean the payment failed. The purchase becomes `PAYMENT_UNKNOWN`, **counts as spent**, and can be retried with the same idempotency key, so the provider charges at most once. The event is written to disk before the call, so a crash in the middle is recovered the same way. After 23 hours a retry is refused, because Stripe may have forgotten the key.
-
-## Audit log
-
-`data/audit.log` is the only storage. Each line includes a hash of the one before, and the Guard refuses to start if the chain is broken.
+- [Payments: authorization rules, switch, ISO 8583 messages, reversals](docs/payments.md)
+- [Security: threat model, attack results, agent signatures](docs/security.md)
+- [Demo script and interview questions](docs/demo.md)
 
 ## Known limits
 
 - **The approval code is a stand-in for a passkey.** The Guard holds the mandate key, so a mandate proves that the Guard recorded an approval, not that the human signed it.
-- **An agent with access to your files or screen is outside the protection.** It could read the signing key or see the code. Give it only the MCP server.
+- **An agent with access to your files or screen is outside the protection.** It could read the keys or see the code. Give it only the MCP servers.
 - **The audit log detects edits, not a full rewrite.** Someone who controls the file can recompute every hash, or cut lines off the end.
-- **The automated tests use a local imitation of Stripe.** Card mode has also been run by hand against Stripe's sandbox. Shared payment tokens have not.
+- **The demo controls have no password.** Any program on the computer can change demo prices or break the test card host. They can never approve a purchase.
+- **The card host is a simulation**, not a certified one, and it forgets its balances when it stops.
+- **Shared payment tokens were only tested against a local imitation of Stripe.** Card mode was run by hand against Stripe's sandbox.
 
 ## Tests
 
@@ -144,56 +124,25 @@ A timeout does not mean the payment failed. The purchase becomes `PAYMENT_UNKNOW
 ./gradlew test
 ```
 
-For the full chain, start the Guard with `GUARD_APPROVAL_CODE` set and an empty data folder, then run `scripts/e2e.py` with the same variable. CI runs both.
+For the full chain, start the Guard with an empty data folder, `GUARD_APPROVAL_CODE` and `WATCH_SECONDS=1`, then run `scripts/e2e.py` or, on another empty folder, `scripts/attack_suite.py`, with the same variables. GitHub Actions runs all three.
 
 ## Code map
 
 | Path | Role |
 |---|---|
-| `core/Policy.java` | Spending rules, as pure functions |
-| `core/PurchaseService.java` | Purchase life cycle and locking |
+| `core/Policy.java` | Every spending rule, as pure functions |
+| `core/PurchaseService.java` | Purchase life cycle, locking and automatic buying |
 | `core/Mandate.java`, `Quote.java`, `Jws.java` | Signed approvals and offers |
-| `core/EventLog.java` | Audit log and storage |
-| `gateway/` | Stripe sandbox and simulator |
-| `web/` | HTTP and approval page, separate from the rules |
-| `shop/` | Fake merchant |
-| `mcp-server/server.py` | The agent's three tools |
+| `core/EventLog.java` | Audit log, and the only storage |
+| `gateway/PaymentSwitch.java` | Provider choice, limits and circuit breaker |
+| `gateway/StripeGateway.java` | Stripe sandbox |
+| `iso/` | ISO 8583 messages, client and test card host |
+| `web/` | Pages, agent API and signature checks |
+| `shop/` | Demo shops and the PS5 Deal Watcher feed |
+| `mcp-server/` | The agent's tools |
 
-## Next: buying without you present
+## Next
 
-**Planned, not built yet.** Today, if the price is too high, you have to click "Check price again". The plan is to approve once and let the purchase happen later.
+**Passkey approval.** A passkey, such as Windows Hello, will replace the approval code. The challenge it signs will be derived from the product, the shop, the maximum and the expiry date, so changing any of them breaks the signature. The mandate will then prove that the human approved it.
 
-### Who does what
-
-| Step | Who |
-|---|---|
-| Understand the request, find the product, propose it with your maximum | AI agent |
-| Confirm the product, the maximum and the expiry date | You |
-| Watch the price, check the rules, pay | Payment Guard |
-
-The agent's job ends with the proposal. No AI is involved when money moves, so nothing written on a shop page can influence that moment.
-
-### Automatic buying
-
-A timer in the Guard will ask the shop for a new signed quote every few minutes, for each approved purchase that is waiting.
-
-- Price above the maximum: keep waiting.
-- Price at or below the maximum: run every check again, then pay once.
-- Stop when the purchase is paid, cancelled or expired.
-
-It only works while the Guard is running.
-
-### Passkey approval
-
-A passkey, such as Windows Hello, will replace the approval code. The challenge it signs will be derived from the product, the shop, the maximum and the expiry date, so changing any of them breaks the signature. The mandate will then prove that you approved it, not only that the Guard recorded an approval.
-
-### Where the idea comes from
-
-AP2 describes a "human not present" mode: the user signs limits in advance, and the purchase happens later within them. There is one deliberate difference. In AP2, the shopping agent completes the purchase with its own key, and the other parties check it against the user's limits. Here, the agent has no key, and the Guard completes the purchase.
-
-### After that
-
-- Demo dashboard: purchases, refusals with their codes, and the audit log
-- Attack suite: hidden instructions, inflated prices, swapped merchants, replays
-
-The Claude and Stripe logos in the diagram belong to their owners. This project is not affiliated with Anthropic or Stripe.
+The Claude and Stripe logos in the diagram belong to their owners. This project is not affiliated with Anthropic, Stripe, Visa or Mastercard.

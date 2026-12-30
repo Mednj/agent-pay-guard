@@ -13,6 +13,7 @@ import java.util.function.UnaryOperator;
 final class TestShop implements Merchant {
     final KeyPair key = Keys.generate();
     private final Clock clock;
+    String mcc = "5816";
     long price = 25_00;
     boolean down;
     boolean ordersDown;
@@ -32,6 +33,11 @@ final class TestShop implements Merchant {
     @Override
     public String name() {
         return "Shop";
+    }
+
+    @Override
+    public String mcc() {
+        return mcc;
     }
 
     @Override
