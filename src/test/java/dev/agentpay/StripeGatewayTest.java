@@ -1,6 +1,7 @@
 package dev.agentpay;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -28,6 +29,7 @@ public class StripeGatewayTest {
     private volatile String body;
     private volatile String received;
     private volatile String idempotencyKey;
+    private volatile String version;
 
     @Before
     public void start() throws Exception {
@@ -35,6 +37,7 @@ public class StripeGatewayTest {
         server.createContext("/v1/payment_intents", exchange -> {
             received = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             idempotencyKey = exchange.getRequestHeaders().getFirst("Idempotency-Key");
+            version = exchange.getRequestHeaders().getFirst("Stripe-Version");
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(status, bytes.length);
             exchange.getResponseBody().write(bytes);
@@ -62,6 +65,9 @@ public class StripeGatewayTest {
         assertEquals("mnd_1", idempotencyKey);
         assertTrue(received, received.startsWith("amount=2799&currency=eur&payment_method=pm_card_visa&"));
         assertTrue(received, received.contains("description=Orbit+%26+more"));
+        assertEquals("2026-12-16.endive", version);
+        assertTrue(received, received.contains("&allowed_payment_method_types%5B%5D=card&"));
+        assertFalse("removed by Stripe in 2026-09-30.endive", received.contains("&payment_method_types"));
     }
 
     @Test
