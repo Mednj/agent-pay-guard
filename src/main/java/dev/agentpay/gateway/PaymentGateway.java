@@ -1,8 +1,12 @@
 package dev.agentpay.gateway;
 
+import java.time.Instant;
+
 /** The only door to money. Only PurchaseService calls it, and only after the policy said yes. */
 public interface PaymentGateway {
-    record Charge(String idempotencyKey, long amount, String currency, String description, String purchaseId) {}
+    /** Identical on every retry, startedAt included: a provider only recognises an exact repeat. */
+    record Charge(String idempotencyKey, long amount, String currency, String description, String purchaseId,
+            Instant startedAt) {}
 
     sealed interface Result permits Paid, Refused, Unknown {}
 

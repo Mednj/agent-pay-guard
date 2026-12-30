@@ -60,7 +60,16 @@ public final class App {
     private static PaymentGateway gateway() {
         String key = env("STRIPE_SECRET_KEY", "");
         return key.isEmpty() ? new SimulatedGateway() : new StripeGateway(StripeGateway.STRIPE, key,
-                env("STRIPE_TEST_PAYMENT_METHOD", "pm_card_visa"), Duration.ofSeconds(20));
+                env("STRIPE_TEST_PAYMENT_METHOD", "pm_card_visa"), stripeMode(), Duration.ofSeconds(20));
+    }
+
+    private static StripeGateway.Mode stripeMode() {
+        String mode = env("STRIPE_PAYMENT_MODE", "card");
+        return switch (mode) {
+            case "card" -> StripeGateway.Mode.CARD;
+            case "shared_token" -> StripeGateway.Mode.SHARED_TOKEN;
+            default -> throw new IllegalArgumentException("STRIPE_PAYMENT_MODE must be card or shared_token");
+        };
     }
 
     private static String agentToken(Path file) throws IOException {

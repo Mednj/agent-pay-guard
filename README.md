@@ -61,9 +61,16 @@ curl -X POST http://127.0.0.1:8081/demo/price -d '{"sku":"ps5-lantern","amount_c
 
 Without a key, payments go to a built-in simulator. To use Stripe, set `STRIPE_SECRET_KEY` to a sandbox key (`sk_test_` or `rk_test_`) before starting the Guard. To see a refusal, also set `STRIPE_TEST_PAYMENT_METHOD=pm_card_visa_chargeDeclined`.
 
+### With shared payment tokens
+
+Set `STRIPE_PAYMENT_MODE=shared_token` to pay the way [ACP](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol), the protocol from OpenAI and Stripe, delegates payments. For each approved purchase, the Guard first gets a [shared payment token](https://docs.stripe.com/agentic-commerce/concepts/shared-payment-tokens) capped at the exact price and valid for one hour, then pays with that token instead of the card. The limit is then enforced twice: by the Guard, and by Stripe.
+
+This covers ACP's delegated payment idea, not its checkout API. Stripe's sandbox helper plays the buyer's side and one Stripe account plays both roles; in production, the shop would charge the token itself. It is a Stripe preview feature and may need a [Stripe profile](https://docs.stripe.com/get-started/account/profile) on your account.
+
 | Variable | Default |
 |---|---|
 | `STRIPE_SECRET_KEY` | none: uses the simulator |
+| `STRIPE_PAYMENT_MODE` | `card` (or `shared_token`) |
 | `STRIPE_TEST_PAYMENT_METHOD` | `pm_card_visa` |
 | `GUARD_APPROVAL_CODE` | random at each start |
 | `GUARD_PORT`, `SHOP_PORT` | `8080`, `8081` |
@@ -100,7 +107,7 @@ A timeout does not mean the payment failed. The purchase becomes `PAYMENT_UNKNOW
 - **The approval code is a stand-in for a passkey.** The Guard holds the mandate key, so a mandate proves that the Guard recorded an approval, not that the human signed it.
 - **An agent with access to your files or screen is outside the protection.** It could read the signing key or see the code. Give it only the MCP server.
 - **The audit log detects edits, not a full rewrite.** Someone who controls the file can recompute every hash, or cut lines off the end.
-- **The Stripe adapter is tested against a local imitation of Stripe's answers.**
+- **The Stripe adapter, both modes, is tested against a local imitation of Stripe's answers**, not Stripe itself.
 
 ## Tests
 
@@ -126,4 +133,5 @@ For the full chain, start the Guard with `GUARD_APPROVAL_CODE` set and an empty 
 ## Next
 
 - Passkey approval and automatic purchase when the price drops
+- Demo dashboard: purchases, refusals with their codes, and the audit log
 - Attack suite: hidden instructions, inflated prices, swapped merchants, replays
