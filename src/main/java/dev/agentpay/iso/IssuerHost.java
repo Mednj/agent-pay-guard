@@ -16,8 +16,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A simulated issuing bank that speaks ISO 8583 over TCP. It keeps its own card limits, which know nothing about the
@@ -54,6 +56,7 @@ public final class IssuerHost implements AutoCloseable {
     private final Map<String, Entry> ledger = new HashMap<>();
     private final ServerSocket server;
     private final ExecutorService threads = Executors.newCachedThreadPool();
+    private final CountDownLatch stopped = new CountDownLatch(1);
     private final Clock clock;
     private Fault fault = Fault.NONE;
     private int authorizations = 100_000;
@@ -91,6 +94,7 @@ public final class IssuerHost implements AutoCloseable {
                 // Closed, or one bad connection.
             }
         }
+        stopped.countDown();
     }
 
     private void serve(Socket socket) {
@@ -213,9 +217,17 @@ public final class IssuerHost implements AutoCloseable {
         return new IsoMessage(type).copy(request, 2, 3, 4, 7, 11, 32, 37, 42, 49, 70, 90).set(39, code);
     }
 
+    /** Returns once the port is really closed. Until the listener stops, the system can still accept a connection. */
     @Override
     public void close() throws IOException {
         server.close();
+        try {
+            if (!stopped.await(5, TimeUnit.SECONDS)) {
+                throw new IOException("The card host did not stop");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         threads.shutdownNow();
     }
 }
