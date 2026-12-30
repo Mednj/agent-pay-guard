@@ -56,7 +56,7 @@ public class StripeGatewayTest {
         this.body = body;
         URI url = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
         return new StripeGateway(url, "sk_test_x", "pm_card_visa", StripeGateway.Mode.CARD, Duration.ofSeconds(2))
-                .charge(new PaymentGateway.Charge("mnd_1", 2799, "eur", "Orbit & more", "pur_1", START));
+                .charge(new PaymentGateway.Charge("mnd_1", 2799, "eur", "Orbit & more", "pur_1", "5816", START));
     }
 
     @Test

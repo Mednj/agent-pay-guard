@@ -1,21 +1,32 @@
 package dev.agentpay.core;
 
 import java.time.Instant;
+import java.util.List;
 
 /** State of one purchase after its latest event. Amounts are in cents. */
 public record Purchase(
-        String id, String merchantId, String sku, String title, long priceSeen, long maxAmount, String currency,
-        String agentReason, Instant proposedAt, Instant expiresAt, long validHours,
-        Status status, String note, String mandate, String quoteId, long amount, Instant paymentStartedAt,
-        String gateway, String paymentReference, String orderId) {
+        Request request, Status status, String note, String code, String mandate, Instant expiresAt,
+        Payment payment, List<Check> checks) {
+
+    /** What the agent asked for, completed with the shop's own title and price. */
+    public record Request(
+            String id, String agentId, String merchantId, String sku, String title, long priceSeen, long maxAmount,
+            String currency, String agentReason, Instant proposedAt, long validHours) {}
+
+    /** The latest payment attempt. Attended means that the human had just approved it. */
+    public record Payment(
+            String quoteId, long amount, Instant startedAt, String route, boolean attended, String reference,
+            String orderId) {}
 
     public enum Status {
         /** Waits for the human. */
         PENDING_APPROVAL,
         /** Approved, no payment attempted yet. */
         APPROVED,
-        /** Approved, but the price is too high or the shop did not answer. */
+        /** Approved, but the price is too high, or the shop or every provider is down. Checked again regularly. */
         WAITING,
+        /** The price is right, but this payment needs the human again. */
+        CONFIRMATION_REQUIRED,
         PAYING,
         /** No clear answer from the payment provider. Counts as spent until it is resolved. */
         PAYMENT_UNKNOWN,
@@ -26,11 +37,17 @@ public record Purchase(
         DECLINED,
         /** The human said no. */
         REJECTED,
+        /** The agent took its proposal back. */
+        WITHDRAWN,
         EXPIRED;
 
         public boolean isOpen() {
-            return this == PENDING_APPROVAL || this == APPROVED || this == WAITING
-                    || this == PAYING || this == PAYMENT_UNKNOWN;
+            return this == PENDING_APPROVAL || canStillPay() || this == PAYING || this == PAYMENT_UNKNOWN;
+        }
+
+        /** Approved, with no payment in progress. */
+        public boolean canStillPay() {
+            return this == APPROVED || this == WAITING || this == CONFIRMATION_REQUIRED;
         }
 
         public boolean countsAsSpent() {
@@ -38,33 +55,46 @@ public record Purchase(
         }
     }
 
-    Purchase with(Status newStatus, String newNote) {
-        return new Purchase(id, merchantId, sku, title, priceSeen, maxAmount, currency, agentReason, proposedAt,
-                expiresAt, validHours, newStatus, newNote, mandate, quoteId, amount, paymentStartedAt,
-                gateway, paymentReference, orderId);
+    public String id() {
+        return request.id();
+    }
+
+    public String merchantId() {
+        return request.merchantId();
+    }
+
+    public String title() {
+        return request.title();
+    }
+
+    public long maxAmount() {
+        return request.maxAmount();
+    }
+
+    public String currency() {
+        return request.currency();
+    }
+
+    Purchase with(Status newStatus, String newNote, String newCode) {
+        return new Purchase(request, newStatus, newNote, newCode, mandate, expiresAt, payment, checks);
     }
 
     Purchase withMandate(String token, Instant expiry) {
-        return new Purchase(id, merchantId, sku, title, priceSeen, maxAmount, currency, agentReason, proposedAt,
-                expiry, validHours, Status.APPROVED, "", token, quoteId, amount, paymentStartedAt,
-                gateway, paymentReference, orderId);
+        return new Purchase(request, Status.APPROVED, "", "", token, expiry, payment, checks);
     }
 
-    Purchase withPayment(String quote, long quotedAmount, Instant startedAt, String via) {
-        return new Purchase(id, merchantId, sku, title, priceSeen, maxAmount, currency, agentReason, proposedAt,
-                expiresAt, validHours, Status.PAYING, "", mandate, quote, quotedAmount, startedAt,
-                via, paymentReference, orderId);
+    Purchase withPayment(Status newStatus, Payment newPayment) {
+        return new Purchase(request, newStatus, "", "", mandate, expiresAt, newPayment, checks);
     }
 
-    Purchase withResult(String reference, String order) {
-        return new Purchase(id, merchantId, sku, title, priceSeen, maxAmount, currency, agentReason, proposedAt,
-                expiresAt, validHours, Status.PAID, "", mandate, quoteId, amount, paymentStartedAt,
-                gateway, reference, order);
+    Purchase withChecks(List<Check> newChecks) {
+        return new Purchase(request, status, note, code, mandate, expiresAt, payment, newChecks);
     }
 
     /** Approvals run out with time, without needing an event. */
     Purchase asOf(Instant now) {
-        boolean canExpire = status == Status.PENDING_APPROVAL || status == Status.APPROVED || status == Status.WAITING;
-        return canExpire && !now.isBefore(expiresAt) ? with(Status.EXPIRED, "Not completed in time") : this;
+        boolean canExpire = status == Status.PENDING_APPROVAL || status.canStillPay();
+        return canExpire && !now.isBefore(expiresAt)
+                ? with(Status.EXPIRED, "Not completed in time", Decline.Code.MANDATE_EXPIRED.iso) : this;
     }
 }

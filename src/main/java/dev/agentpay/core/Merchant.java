@@ -19,6 +19,9 @@ public interface Merchant {
 
     String name();
 
+    /** Merchant category code (ISO 18245), as registered with the Guard. The shop cannot change it. */
+    String mcc();
+
     PublicKey publicKey();
 
     Listing listing(String sku) throws UnavailableException;

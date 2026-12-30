@@ -102,7 +102,7 @@ public class SharedPaymentTokenTest {
 
     private PaymentGateway.Result charge() {
         return gateway(StripeGateway.Mode.SHARED_TOKEN).charge(new PaymentGateway.Charge(
-                "mnd_1", 2799, "eur", "Orbit", "pur_1", Instant.ofEpochSecond(1_800_000_000)));
+                "mnd_1", 2799, "eur", "Orbit", "pur_1", "5816", Instant.ofEpochSecond(1_800_000_000)));
     }
 
     @Test
@@ -139,7 +139,7 @@ public class SharedPaymentTokenTest {
     @Test
     public void noTokenMeansNoPaymentRequest() {
         tokenStatus = 400;
-        assertEquals(new Refused("not_enabled", "Stripe did not issue the payment token"), charge());
+        assertEquals(new Refused("not_enabled", "Stripe did not issue the payment token", true), charge());
         tokenStatus = 500;
         assertTrue(charge() instanceof Unknown);
         assertTrue(calls.stream().noneMatch(c -> c.path().equals(PAYMENTS)));

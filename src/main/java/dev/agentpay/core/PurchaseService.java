@@ -1,24 +1,31 @@
 package dev.agentpay.core;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.agentpay.core.Check.Layer;
+import dev.agentpay.core.Purchase.Payment;
 import dev.agentpay.core.Purchase.Status;
 import dev.agentpay.gateway.PaymentGateway;
+import dev.agentpay.gateway.PaymentSwitch;
 import java.security.KeyPair;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
- * The Payment Guard. The agent can only call {@link #propose}. {@link #approve}, {@link #reject} and
- * {@link #retry} belong to the human.
+ * The Payment Guard. The agent can only {@link #propose} and {@link #withdraw}. {@link #approve}, {@link #reject},
+ * {@link #retry} and {@link #setFrozen} belong to the human. {@link #checkWaiting} belongs to the timer.
  *
  * <p>Checks and the PAYMENT_STARTED event happen under one lock, so two purchases can never both use the last
  * of the budget. Network calls happen outside the lock.
@@ -31,12 +38,14 @@ public final class PurchaseService {
 
     private final Map<String, Purchase> purchases = new LinkedHashMap<>();
     private final Deque<Instant> recentProposals = new ArrayDeque<>();
-    private final Map<String, Merchant> merchants;
+    private final Map<String, Merchant> merchants = new LinkedHashMap<>();
     private final Policy policy;
-    private final PaymentGateway gateway;
+    private final PaymentSwitch paymentSwitch;
     private final EventLog log;
     private final KeyPair userKey;
     private final Clock clock;
+    private Instant lastHumanApproval = Instant.MIN;
+    private boolean frozen;
 
     public record Proposal(Purchase purchase, Optional<Decline> decline) {}
 
@@ -49,12 +58,11 @@ public final class PurchaseService {
         }
     }
 
-    public PurchaseService(Collection<? extends Merchant> merchants, Policy policy, PaymentGateway gateway,
+    public PurchaseService(Collection<? extends Merchant> merchants, Policy policy, PaymentSwitch paymentSwitch,
             EventLog log, KeyPair userKey, Clock clock) {
-        this.merchants = new LinkedHashMap<>();
         merchants.forEach(m -> this.merchants.put(m.id(), m));
         this.policy = policy;
-        this.gateway = gateway;
+        this.paymentSwitch = paymentSwitch;
         this.log = log;
         this.userKey = userKey;
         this.clock = clock;
@@ -68,8 +76,8 @@ public final class PurchaseService {
 
     // ---- Agent side ----------------------------------------------------------------------------------------
 
-    public Proposal propose(String merchantId, String sku, long maxAmount, long validHours, String reason)
-            throws Merchant.UnavailableException {
+    public Proposal propose(String agentId, String merchantId, String sku, long maxAmount, long validHours,
+            String reason) throws Merchant.UnavailableException {
         synchronized (this) {
             Optional<Decline> decline = tooManyProposals();
             if (decline.isPresent()) {
@@ -86,7 +94,8 @@ public final class PurchaseService {
         synchronized (this) {
             Instant now = clock.instant();
             Optional<Purchase> open = list().stream()
-                    .filter(p -> p.status().isOpen() && p.merchantId().equals(merchantId) && p.sku().equals(sku))
+                    .filter(p -> p.status().isOpen() && p.merchantId().equals(merchantId)
+                            && p.request().sku().equals(sku))
                     .findFirst();
             if (open.isPresent()) {
                 // An agent that repeats itself gets the same purchase back, never a second one.
@@ -98,13 +107,15 @@ public final class PurchaseService {
             int pending = (int) list().stream().filter(p -> p.status() == Status.PENDING_APPROVAL).count();
             // Bounded before it becomes a Duration, which a huge number would overflow.
             Duration life = Duration.ofHours(Math.max(0, Math.min(validHours, 1_000_000)));
-            Optional<Decline> decline = policy.checkProposal(maxAmount, life, pending);
+            List<Check> checks = policy.proposal(maxAmount, merchant.mcc(), life, pending, frozen);
+            Optional<Decline> decline = Check.firstFailure(checks).map(Check::decline);
             if (decline.isEmpty() && !policy.currency().equals(listing.currency())) {
                 decline = Optional.of(new Decline(Decline.Code.INVALID_AMOUNT, "Unexpected currency"));
             }
 
             String id = "pur_" + UUID.randomUUID();
             record(event("PROPOSED", id)
+                    .put("agent", agentId)
                     .put("merchant", merchantId)
                     .put("sku", sku)
                     .put("title", listing.title())
@@ -114,9 +125,17 @@ public final class PurchaseService {
                     .put("valid_hours", life.toHours())
                     .put("approve_before", now.plus(APPROVAL_WINDOW).getEpochSecond())
                     .put("agent_reason", shorten(reason)));
+            recordChecks(id, checks);
             decline.ifPresent(d -> recordDecline(id, d));
             return new Proposal(purchases.get(id), decline);
         }
+    }
+
+    /** Lets an agent take back a proposal that nobody has approved yet. */
+    public synchronized Purchase withdraw(String id) {
+        require(id, Status.PENDING_APPROVAL);
+        record(event("WITHDRAWN", id));
+        return purchases.get(id);
     }
 
     public synchronized Optional<Purchase> find(String id) {
@@ -129,42 +148,86 @@ public final class PurchaseService {
         return purchases.values().stream().map(p -> p.asOf(now)).toList();
     }
 
+    public Collection<Merchant> merchants() {
+        return List.copyOf(merchants.values());
+    }
+
+    public Policy policy() {
+        return policy;
+    }
+
+    public synchronized Policy.Usage usage() {
+        return usage("", clock.instant());
+    }
+
+    public synchronized boolean isFrozen() {
+        return frozen;
+    }
+
     // ---- Human side ----------------------------------------------------------------------------------------
 
     /** Signs the mandate, then buys at once if the price allows it. */
     public Purchase approve(String id) {
         synchronized (this) {
             Purchase p = require(id, Status.PENDING_APPROVAL);
-            Instant expiry = clock.instant().plus(Duration.ofHours(p.validHours()));
-            Mandate mandate = new Mandate("mnd_" + UUID.randomUUID(), id, p.merchantId(), p.sku(), p.title(),
-                    p.maxAmount(), p.currency(), expiry);
+            Instant expiry = clock.instant().plus(Duration.ofHours(p.request().validHours()));
+            Mandate mandate = new Mandate("mnd_" + UUID.randomUUID(), id, p.merchantId(), p.request().sku(),
+                    p.title(), p.maxAmount(), p.currency(), expiry);
             record(event("APPROVED", id)
                     .put("mandate", mandate.sign(userKey.getPrivate()))
                     .put("expires_at", expiry.getEpochSecond()));
         }
-        return buy(id);
+        return buy(id, true);
     }
 
     public synchronized Purchase reject(String id) {
-        require(id, Status.PENDING_APPROVAL, Status.APPROVED, Status.WAITING);
+        require(id, Status.PENDING_APPROVAL, Status.APPROVED, Status.WAITING, Status.CONFIRMATION_REQUIRED);
         record(event("REJECTED", id));
         return purchases.get(id);
     }
 
-    /** Tries again: a waiting purchase, a payment without a clear answer, or an order the shop missed. */
+    /** Tries again: a waiting purchase, one that needs you, a payment without a clear answer, or a missed order. */
     public Purchase retry(String id) {
         Purchase p = find(id).orElseThrow(() -> new ConflictException("Unknown purchase"));
         return switch (p.status()) {
-            case APPROVED, WAITING -> buy(id);
+            case APPROVED, WAITING, CONFIRMATION_REQUIRED -> {
+                synchronized (this) {
+                    require(id, Status.APPROVED, Status.WAITING, Status.CONFIRMATION_REQUIRED);
+                    record(event("CONFIRMED", id));
+                }
+                yield buy(id, true);
+            }
             case PAYMENT_UNKNOWN -> resolveUnknown(id);
-            case PAID -> p.orderId() == null ? confirmOrder(id) : p;
+            case PAID -> p.payment().orderId() == null ? confirmOrder(id) : p;
             default -> throw new ConflictException("Nothing to retry");
         };
     }
 
+    /** Blocks every new proposal and every unattended payment at once, like blocking a lost card. */
+    public synchronized void setFrozen(boolean freeze) {
+        if (freeze != frozen) {
+            record(Json.object().put("at", clock.millis()).put("type", freeze ? "AGENT_FROZEN" : "AGENT_UNFROZEN"));
+        }
+    }
+
+    // ---- Timer ---------------------------------------------------------------------------------------------
+
+    /** Looks for a price drop on every waiting purchase. One failure must not stop the others. */
+    public void checkWaiting() {
+        for (Purchase p : list()) {
+            if (!isFrozen() && (p.status() == Status.WAITING || p.status() == Status.APPROVED)) {
+                try {
+                    buy(p.id(), false);
+                } catch (ConflictException e) {
+                    // The human acted on it at the same moment.
+                }
+            }
+        }
+    }
+
     // ---- Payment -------------------------------------------------------------------------------------------
 
-    private Purchase buy(String id) {
+    private Purchase buy(String id, boolean attended) {
         Purchase p = find(id).orElseThrow();
         Merchant merchant = merchants.get(p.merchantId());
         if (merchant == null) {
@@ -172,15 +235,17 @@ public final class PurchaseService {
         }
         String quoteToken;
         try {
-            quoteToken = merchant.requestQuote(p.sku());
+            quoteToken = merchant.requestQuote(p.request().sku());
         } catch (Merchant.UnavailableException e) {
             return postpone(id, "The shop did not answer");
         }
 
-        PaymentGateway.Charge charge;
         synchronized (this) {
             // The state may have changed during the network call.
-            p = require(id, Status.APPROVED, Status.WAITING);
+            p = require(id, Status.APPROVED, Status.WAITING, Status.CONFIRMATION_REQUIRED);
+            if (frozen && !attended) {
+                return p;
+            }
             Mandate mandate;
             Quote quote;
             try {
@@ -189,74 +254,116 @@ public final class PurchaseService {
             } catch (Jws.InvalidJwsException | IllegalArgumentException e) {
                 return decline(id, new Decline(Decline.Code.SECURITY_VIOLATION, "Invalid signature"));
             }
-            Instant now = clock.instant();
-            Optional<Decline> decline = mandate.purchaseId().equals(id)
-                    ? policy.checkBinding(mandate, quote, now)
-                    : Optional.of(new Decline(Decline.Code.SECURITY_VIOLATION, "Approval of another purchase"));
-            if (decline.isPresent()) {
-                return decline(id, decline.get());
+            if (!mandate.purchaseId().equals(id)) {
+                return decline(id, new Decline(Decline.Code.SECURITY_VIOLATION, "Approval of another purchase"));
             }
-            if (quote.amount() > mandate.maxAmount()) {
+            Instant now = clock.instant();
+            List<Check> checks = new ArrayList<>(policy.binding(mandate, quote, now));
+            if (Check.firstFailure(checks).isEmpty() && quote.amount() > mandate.maxAmount()) {
                 return postpone(id, "Current price " + Money.format(quote.amount(), quote.currency())
                         + " is above your maximum");
             }
-            decline = policy.checkSpending(quote, usage(quote, now));
-            if (decline.isPresent()) {
-                return decline(id, decline.get());
+            Policy.Usage usage = usage(quote.id(), now);
+            checks.addAll(policy.spending(quote, merchant.mcc(), usage));
+            Optional<Check> failure = Check.firstFailure(checks);
+            if (failure.isPresent()) {
+                recordChecks(id, checks);
+                return decline(id, failure.get().decline());
             }
-            record(event("PAYMENT_STARTED", id).put("quote", quote.id())
-                    .put("amount", quote.amount()).put("via", gateway.name()));
-            charge = charge(purchases.get(id), mandate);
+            if (!attended) {
+                checks.addAll(policy.unattended(quote, p.request().priceSeen(), usage));
+                failure = Check.firstFailure(checks);
+                if (failure.isPresent()) {
+                    recordChecks(id, checks);
+                    record(event("CONFIRMATION_REQUIRED", id).put("code", Decline.Code.STEP_UP.iso)
+                            .put("note", "Price " + Money.format(quote.amount(), quote.currency())
+                                    + ". This payment needs you: " + failure.get().detail()));
+                    return purchases.get(id);
+                }
+            }
+            List<PaymentSwitch.Option> options = options(quote.amount(), quote.currency(), Set.of(), now);
+            options.forEach(o -> checks.add(routeCheck(o)));
+            Optional<PaymentSwitch.Route> route = chosen(options);
+            if (route.isEmpty()) {
+                if (options.stream().anyMatch(PaymentSwitch.Option::down)) {
+                    return postpone(id, "No payment provider is available right now");
+                }
+                recordChecks(id, checks);
+                return decline(id, new Decline(Decline.Code.NO_ROUTE, "No payment provider accepts this payment"));
+            }
+            recordChecks(id, checks);
+            record(event("PAYMENT_STARTED", id).put("quote", quote.id()).put("amount", quote.amount())
+                    .put("via", route.get().name()).put("attended", attended));
         }
-        return settle(id, charge);
+        return pay(id);
     }
 
     private Purchase resolveUnknown(String id) {
-        PaymentGateway.Charge charge;
         synchronized (this) {
             Purchase p = require(id, Status.PAYMENT_UNKNOWN);
-            if (clock.instant().isAfter(p.paymentStartedAt().plus(SAFE_RETRY_WINDOW))) {
-                throw new ConflictException("Too old to retry safely: check this payment in the Stripe dashboard");
+            if (clock.instant().isAfter(p.payment().startedAt().plus(SAFE_RETRY_WINDOW))) {
+                throw new ConflictException("Too old to retry safely: check this payment with the provider");
             }
-            if (!gateway.name().equals(p.gateway())) {
-                throw new ConflictException("This payment was started with: " + p.gateway() + ". Restart with it to retry");
-            }
-            try {
-                charge = charge(p, Mandate.verify(p.mandate(), userKey.getPublic()));
-            } catch (Jws.InvalidJwsException e) {
-                throw new ConflictException("The stored approval is not valid");
+            if (paymentSwitch.find(p.payment().route()).isEmpty()) {
+                throw new ConflictException(
+                        "This payment was started with: " + p.payment().route() + ". Restart with it to retry");
             }
             record(event("PAYMENT_RETRIED", id));
         }
-        return settle(id, charge);
+        return pay(id);
     }
 
-    /** Same mandate, same key: however often this is sent, the provider charges at most once. */
-    private static PaymentGateway.Charge charge(Purchase p, Mandate mandate) {
-        return new PaymentGateway.Charge(mandate.id(), p.amount(), p.currency(), p.title(), p.id(),
-                p.paymentStartedAt());
-    }
-
-    private Purchase settle(String id, PaymentGateway.Charge charge) {
-        PaymentGateway.Result result = gateway.charge(charge);
-        synchronized (this) {
-            if (result instanceof PaymentGateway.Paid paid) {
-                record(event("PAID", id).put("payment", paid.reference()));
-            } else if (result instanceof PaymentGateway.Refused refused) {
-                record(event("PAYMENT_FAILED", id).put("note", refused.message() + " (" + refused.code() + ")"));
-                return purchases.get(id);
-            } else if (result instanceof PaymentGateway.Unknown unknown) {
-                record(event("PAYMENT_UNKNOWN", id).put("note", unknown.message()));
-                return purchases.get(id);
+    /**
+     * Sends the payment to the recorded provider. Only a definite technical refusal moves on to the next one: after
+     * an unclear answer the money may be gone, and a second provider could charge it again.
+     */
+    private Purchase pay(String id) {
+        Set<String> tried = new HashSet<>();
+        while (true) {
+            Purchase p = find(id).orElseThrow();
+            PaymentSwitch.Route route = paymentSwitch.find(p.payment().route()).orElseThrow();
+            PaymentGateway.Result result = route.gateway().charge(charge(p));
+            paymentSwitch.report(route.name(), result);
+            tried.add(route.name());
+            synchronized (this) {
+                if (result instanceof PaymentGateway.Paid paid) {
+                    record(event("PAID", id).put("payment", paid.reference()));
+                    break;
+                }
+                if (result instanceof PaymentGateway.Unknown unknown) {
+                    record(event("PAYMENT_UNKNOWN", id).put("note", unknown.message()));
+                    return purchases.get(id);
+                }
+                PaymentGateway.Refused refused = (PaymentGateway.Refused) result;
+                Optional<PaymentSwitch.Route> next = refused.technical()
+                        ? chosen(options(p.payment().amount(), p.currency(), tried, clock.instant())) : Optional.empty();
+                if (next.isEmpty()) {
+                    record(event("PAYMENT_FAILED", id).put("code", refused.code()).put("note", refused.message()));
+                    return purchases.get(id);
+                }
+                record(event("PAYMENT_REROUTED", id).put("from", route.name()).put("via", next.get().name())
+                        .put("code", refused.code()).put("note", refused.message()));
             }
         }
         return confirmOrder(id);
     }
 
+    /** Same mandate, same key: however often this is sent to a provider, it charges at most once. */
+    private PaymentGateway.Charge charge(Purchase p) {
+        try {
+            Mandate mandate = Mandate.verify(p.mandate(), userKey.getPublic());
+            return new PaymentGateway.Charge(mandate.id(), p.payment().amount(), p.currency(), p.title(), p.id(),
+                    merchants.get(p.merchantId()).mcc(), p.payment().startedAt());
+        } catch (Jws.InvalidJwsException e) {
+            throw new ConflictException("The stored approval is not valid");
+        }
+    }
+
     private Purchase confirmOrder(String id) {
         Purchase p = find(id).orElseThrow();
         try {
-            String order = merchants.get(p.merchantId()).confirmOrder(p.quoteId(), p.paymentReference());
+            String order = merchants.get(p.merchantId())
+                    .confirmOrder(p.payment().quoteId(), p.payment().reference());
             synchronized (this) {
                 record(event("ORDER_CONFIRMED", id).put("order", order));
             }
@@ -268,20 +375,52 @@ public final class PurchaseService {
         return find(id).orElseThrow();
     }
 
+    // ---- Switch --------------------------------------------------------------------------------------------
+
+    private List<PaymentSwitch.Option> options(long amount, String currency, Set<String> tried, Instant now) {
+        Map<String, Long> usedToday = new HashMap<>();
+        for (Purchase p : purchases.values()) {
+            // A payment being rerouted is still PAYING on its old route, which is in the tried set.
+            if (p.status().countsAsSpent() && p.payment().startedAt().isAfter(now.minus(Duration.ofHours(24)))) {
+                usedToday.merge(p.payment().route(), p.payment().amount(), Long::sum);
+            }
+        }
+        return paymentSwitch.evaluate(amount, currency, usedToday, tried);
+    }
+
+    private static Optional<PaymentSwitch.Route> chosen(List<PaymentSwitch.Option> options) {
+        return options.stream().filter(PaymentSwitch.Option::usable).map(PaymentSwitch.Option::route).findFirst();
+    }
+
+    private static Check routeCheck(PaymentSwitch.Option o) {
+        return Check.of(Layer.SWITCH, o.route().name(), o.usable(), o.detail(),
+                o.down() ? Decline.Code.SWITCH_INOPERATIVE : Decline.Code.NO_ROUTE);
+    }
+
     // ---- Helpers, all called with the lock held or taking it -----------------------------------------------
 
-    private Policy.Usage usage(Quote quote, Instant now) {
-        long spent = 0;
+    private Policy.Usage usage(String quoteId, Instant now) {
+        long day = 0;
+        long month = 0;
+        long unattended = 0;
         int count = 0;
         boolean used = false;
         for (Purchase p : purchases.values()) {
-            used |= quote.id().equals(p.quoteId());
+            Payment payment = p.payment();
+            if (payment == null) {
+                continue;
+            }
+            used |= quoteId.equals(payment.quoteId());
             if (p.status().countsAsSpent()) {
-                spent += p.paymentStartedAt().isAfter(now.minus(Duration.ofDays(30))) ? p.amount() : 0;
-                count += p.paymentStartedAt().isAfter(now.minus(Duration.ofHours(24))) ? 1 : 0;
+                boolean today = payment.startedAt().isAfter(now.minus(Duration.ofHours(24)));
+                day += today ? payment.amount() : 0;
+                count += today ? 1 : 0;
+                month += payment.startedAt().isAfter(now.minus(Duration.ofDays(30))) ? payment.amount() : 0;
+                boolean alone = !payment.attended() && !payment.startedAt().isBefore(lastHumanApproval);
+                unattended += alone ? payment.amount() : 0;
             }
         }
-        return new Policy.Usage(spent, count, used);
+        return new Policy.Usage(day, month, count, unattended, used);
     }
 
     private Optional<Decline> tooManyProposals() {
@@ -305,14 +444,17 @@ public final class PurchaseService {
     }
 
     private synchronized Purchase decline(String id, Decline decline) {
-        require(id, Status.APPROVED, Status.WAITING);
+        require(id, Status.APPROVED, Status.WAITING, Status.CONFIRMATION_REQUIRED);
         recordDecline(id, decline);
         return purchases.get(id);
     }
 
+    /** Written only when something changed, or the timer would fill the log with identical lines. */
     private synchronized Purchase postpone(String id, String note) {
-        require(id, Status.APPROVED, Status.WAITING);
-        record(event("WAITING", id).put("note", note));
+        Purchase p = require(id, Status.APPROVED, Status.WAITING, Status.CONFIRMATION_REQUIRED);
+        if (p.status() != Status.WAITING || !p.note().equals(note)) {
+            record(event("WAITING", id).put("note", note));
+        }
         return purchases.get(id);
     }
 
@@ -320,7 +462,13 @@ public final class PurchaseService {
         record(event("DECLINED", id)
                 .put("code", decline.code().name())
                 .put("iso", decline.code().iso)
-                .put("note", decline.message() + " (code " + decline.code().iso + ")"));
+                .put("note", decline.message()));
+    }
+
+    private void recordChecks(String id, List<Check> checks) {
+        ObjectNode event = event("CHECKED", id);
+        Check.write(checks, event.putArray("checks"));
+        record(event);
     }
 
     private ObjectNode event(String type, String purchaseId) {
@@ -334,32 +482,53 @@ public final class PurchaseService {
     }
 
     private void apply(ObjectNode e) {
-        String id = Json.text(e, "purchase");
+        String type = Json.text(e, "type");
         Instant at = Instant.ofEpochMilli(Json.wholeNumber(e, "at"));
-        String note = e.path("note").asText("");
-        if (Json.text(e, "type").equals("PROPOSED")) {
-            purchases.put(id, new Purchase(id, Json.text(e, "merchant"), Json.text(e, "sku"), Json.text(e, "title"),
-                    Json.wholeNumber(e, "price_seen"), Json.wholeNumber(e, "max_amount"), Json.text(e, "currency"),
-                    e.path("agent_reason").asText(""), at,
-                    Instant.ofEpochSecond(Json.wholeNumber(e, "approve_before")), Json.wholeNumber(e, "valid_hours"),
-                    Status.PENDING_APPROVAL, "", null, null, 0, null, null, null, null));
+        if (type.equals("AGENT_FROZEN") || type.equals("AGENT_UNFROZEN")) {
+            frozen = type.equals("AGENT_FROZEN");
             return;
         }
+        String id = Json.text(e, "purchase");
+        String note = e.path("note").asText("");
+        String code = e.path("code").asText("");
+        if (type.equals("PROPOSED")) {
+            Purchase.Request request = new Purchase.Request(id, e.path("agent").asText("agent"),
+                    Json.text(e, "merchant"), Json.text(e, "sku"), Json.text(e, "title"),
+                    Json.wholeNumber(e, "price_seen"), Json.wholeNumber(e, "max_amount"), Json.text(e, "currency"),
+                    e.path("agent_reason").asText(""), at, Json.wholeNumber(e, "valid_hours"));
+            purchases.put(id, new Purchase(request, Status.PENDING_APPROVAL, "", "", null,
+                    Instant.ofEpochSecond(Json.wholeNumber(e, "approve_before")), null, List.of()));
+            return;
+        }
+        if (type.equals("APPROVED") || type.equals("CONFIRMED")) {
+            lastHumanApproval = at;
+        }
         Purchase p = purchases.get(id);
-        purchases.put(id, switch (Json.text(e, "type")) {
+        Payment pay = p.payment();
+        purchases.put(id, switch (type) {
+            case "CHECKED" -> p.withChecks(Check.read(e.path("checks")));
             case "APPROVED" -> p.withMandate(Json.text(e, "mandate"),
                     Instant.ofEpochSecond(Json.wholeNumber(e, "expires_at")));
-            case "REJECTED" -> p.with(Status.REJECTED, "You said no");
-            case "DECLINED" -> p.with(Status.DECLINED, note);
-            case "WAITING" -> p.with(Status.WAITING, note);
-            case "PAYMENT_STARTED" -> p.withPayment(Json.text(e, "quote"), Json.wholeNumber(e, "amount"), at,
-                    Json.text(e, "via"));
-            case "PAYMENT_RETRIED" -> p.with(Status.PAYING, "");
-            case "PAYMENT_UNKNOWN" -> p.with(Status.PAYMENT_UNKNOWN, note);
-            case "PAYMENT_FAILED" -> p.with(Status.PAYMENT_FAILED, note);
-            case "PAID" -> p.withResult(Json.text(e, "payment"), null);
-            case "ORDER_CONFIRMED" -> p.withResult(p.paymentReference(), Json.text(e, "order"));
-            case "ORDER_NOT_CONFIRMED" -> p.with(Status.PAID, note);
+            case "CONFIRMED" -> p;
+            case "REJECTED" -> p.with(Status.REJECTED, "You said no", "");
+            case "WITHDRAWN" -> p.with(Status.WITHDRAWN, "Taken back by the agent", "");
+            case "DECLINED" -> p.with(Status.DECLINED, note, e.path("iso").asText(""));
+            case "WAITING" -> p.with(Status.WAITING, note, "");
+            case "CONFIRMATION_REQUIRED" -> p.with(Status.CONFIRMATION_REQUIRED, note, code);
+            // Payments logged before attended existed were all approved by a human just before.
+            case "PAYMENT_STARTED" -> p.withPayment(Status.PAYING, new Payment(Json.text(e, "quote"),
+                    Json.wholeNumber(e, "amount"), at, Json.text(e, "via"), e.path("attended").asBoolean(true),
+                    null, null));
+            case "PAYMENT_REROUTED" -> p.withPayment(Status.PAYING, new Payment(pay.quoteId(), pay.amount(),
+                    pay.startedAt(), Json.text(e, "via"), pay.attended(), null, null));
+            case "PAYMENT_RETRIED" -> p.with(Status.PAYING, "", "");
+            case "PAYMENT_UNKNOWN" -> p.with(Status.PAYMENT_UNKNOWN, note, "");
+            case "PAYMENT_FAILED" -> p.with(Status.PAYMENT_FAILED, note, code);
+            case "PAID" -> p.withPayment(Status.PAID, new Payment(pay.quoteId(), pay.amount(), pay.startedAt(),
+                    pay.route(), pay.attended(), Json.text(e, "payment"), null));
+            case "ORDER_CONFIRMED" -> p.withPayment(Status.PAID, new Payment(pay.quoteId(), pay.amount(),
+                    pay.startedAt(), pay.route(), pay.attended(), pay.reference(), Json.text(e, "order")));
+            case "ORDER_NOT_CONFIRMED" -> p.with(Status.PAID, note, "");
             default -> throw new IllegalStateException("Unknown event type in the audit log");
         });
     }
