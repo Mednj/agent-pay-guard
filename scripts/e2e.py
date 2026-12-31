@@ -10,7 +10,9 @@ import re
 import sys
 
 import httpx
-from common import GUARD, agent, human, set_price
+import verify_approvals
+from common import DATA, GUARD, agent, human, set_price
+from passkey import SoftPasskey
 
 CODE = os.environ["GUARD_APPROVAL_CODE"]
 
@@ -76,6 +78,16 @@ async def main() -> None:
         bad = await call("propose_purchase", merchant="demo-games", sku="ps5-tidal", max_price_eur="9.999", reason="")
         check("three decimals are refused", "error" in bad)
         check("all purchases are listed", len((await call("check_purchase"))["purchases"]) == 3)
+
+        passkey = SoftPasskey()
+        check("a passkey needs the code once", passkey.register("WRONGCODE").status_code == 403)
+        check("the passkey is registered", passkey.register(CODE).status_code == 303)
+        signed = await call("propose_purchase", merchant="demo-games", sku="ps5-tidal", max_price_eur="25", reason="")
+        check("the code no longer approves", human(signed["id"], "approve", CODE) == 403)
+        check("the passkey approves", passkey.use(f"/purchases/{signed['id']}", "approve") == 303)
+        check("paid after the passkey", (await status(signed["id"]))["status"] == "PAID")
+        check("the signature is checked again at payment", "human-signature" in httpx.get(signed["approval_url"]).text)
+        check("anyone can verify the approvals afterwards", verify_approvals.main(DATA / "audit.log") == 0)
 
 
 asyncio.run(main())

@@ -92,7 +92,8 @@ public final class Http {
             headers.set("Cache-Control", "no-store");
             headers.set("X-Content-Type-Options", "nosniff");
             headers.set("Content-Security-Policy",
-                    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
+                    "default-src 'none'; script-src 'self'; connect-src 'self'; "
+                    + "style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
             byte[] body = response.body().getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(response.status(), body.length == 0 ? -1 : body.length);
             if (body.length > 0) {

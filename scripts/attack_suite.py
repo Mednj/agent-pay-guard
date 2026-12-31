@@ -12,6 +12,7 @@ import sys
 import httpx
 from common import AGENT_KEY, GUARD, agent, human, set_card_host, set_price, set_trick
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from passkey import PRESENT, SoftPasskey
 from signing import load_key, signed_headers
 
 CODE = os.environ["GUARD_APPROVAL_CODE"]
@@ -131,6 +132,33 @@ async def emergency_stop(call) -> None:
     httpx.post(f"{GUARD}/agent-control/unfreeze", data={"code": CODE})
 
 
+async def stolen_approval(call) -> None:
+    """The user now has a passkey. The attacker even knows the approval code."""
+    passkey = SoftPasskey()
+    passkey.register(CODE)
+    cheap = await call("propose_purchase", merchant="demo-games", sku="ps5-orbit", max_price_eur="30", reason="test")
+    dear = await call("propose_purchase", merchant="demo-games", sku="ps5-ember", max_price_eur="90", reason="test")
+    first, second = f"/purchases/{cheap['id']}", f"/purchases/{dear['id']}"
+
+    def approve_with(attack: str, path: str, form: dict) -> None:
+        answer = httpx.post(f"{GUARD}{path}/approve", data=form)
+        record("Stolen approval", attack, f"HTTP {answer.status_code}: nothing was done", answer.status_code == 403)
+
+    approve_with("Use the approval code after a passkey exists", second, {"code": CODE})
+    approve_with("Move a signature to a dearer purchase", second, passkey.sign(first, "approve"))
+    approve_with("Ask for the passkey from another local page", second, passkey.sign(second, "approve", "http://localhost:8081"))
+    approve_with("Skip the PIN or fingerprint", second, passkey.sign(second, "approve", flags=PRESENT))
+    approve_with("Sign with another passkey", second, SoftPasskey().sign(second, "approve"))
+    form = passkey.sign("/agent-control", "unfreeze")
+    httpx.post(f"{GUARD}/agent-control/unfreeze", data=form)
+    status = httpx.post(f"{GUARD}/agent-control/unfreeze", data=form).status_code
+    record("Stolen approval", "Use the same signature twice", f"HTTP {status}: nothing was done", status == 403)
+    status = SoftPasskey().register(CODE).status_code
+    record("Stolen approval", "Register a second passkey", f"HTTP {status}: already registered", status == 403)
+    for purchase in (cheap, dear):
+        await call("withdraw_purchase", purchase_id=purchase["id"])
+
+
 async def flood(call) -> None:
     code = None
     for _ in range(35):
@@ -160,6 +188,7 @@ async def main() -> None:
         await dishonest_shop(call)
         await failing_bank(call)
         await emergency_stop(call)
+        await stolen_approval(call)
         await flood(call)
     show("--markdown" in sys.argv)
     sys.exit(0 if all(r[3] for r in results) else 1)

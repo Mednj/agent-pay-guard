@@ -40,7 +40,7 @@ if defined GUARD_TOUR (
   .venv\Scripts\python.exe scripts\demo_tour.py
   goto end
 )
-echo The Guard is ready: http://127.0.0.1:8080
+echo The Guard is ready: http://localhost:8080
 echo Ask Claude to buy something. For the guided demo, close both windows and run demo-windows.bat
 goto end
 

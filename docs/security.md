@@ -8,7 +8,7 @@
 | Shops | No | They write the titles, descriptions and prices |
 | Payment provider | For the result of a payment | But its answer can get lost |
 | Payment Guard | Yes | Plain code, no AI, holds the keys |
-| The user with the approval code | Yes | |
+| The user, with a passkey | Yes | The key stays in their device |
 | Other programs on the computer | Not defended against | They could read the keys from disk |
 
 The design does not try to make the AI safe. It assumes that the AI is already manipulated, and limits what that can cost.
@@ -36,6 +36,13 @@ The design does not try to make the AI safe. It assumes that the AI is already m
 | | Sign the price with another key | 63, invalid signature |
 | | Raise the price between proposal and approval | Not paid, above the maximum |
 | | Offer an absurdly low price while nobody is present | 1A, asks the user again |
+| Stolen approval | Use the approval code after a passkey exists | 403, the code no longer approves |
+| | Move a signature to a dearer purchase | 403, signed for something else |
+| | Ask for the passkey from another local page | 403, another site |
+| | Skip the PIN or fingerprint | 403, not verified |
+| | Sign with another passkey | 403, bad signature |
+| | Use the same signature twice | 403, already used |
+| | Register a second passkey | 403, one already exists |
 | Failing bank | Lose the answer of an approved payment | 91, reversed |
 | | Stay silent, even to the reversal | Counts as spent, then paid once |
 
@@ -60,6 +67,19 @@ A signature proves which agent is asking. It gives no permission to pay.
 
 This project is compatible with none of them. It applies their ideas in one place, on the buyer's side.
 
+## How the human proves who they are
+
+With a passkey ([WebAuthn](https://www.w3.org/TR/webauthn-3/)). For each approval, the Guard checks:
+
+- the signature, with the public key registered for this Guard
+- the challenge, which is the hash of the mandate, issued a few minutes ago at most and usable once
+- the origin, `http://localhost:8080`, so that another page on the same computer cannot ask for it
+- that the device verified the person, by fingerprint, face or PIN
+
+The signature is stored in the audit log and checked again before a later payment. The first passkey needs the approval code. After that, the code can neither approve nor add a passkey. The person who starts the Guard can remove the passkey, which also revokes its unpaid approvals.
+
+**What it does not prove.** There is no attestation, so the Guard does not know which kind of device holds the key. A synced passkey can exist on several devices.
+
 ## Approval page
 
-The page needs the approval code, which is compared in constant time and locked for a minute after five wrong attempts. Everything written by the agent or a shop is escaped and labelled as unchecked. Freezing the agent needs no code, so it is one click. Unfreezing needs the code.
+Without a passkey, the page needs the approval code, which is compared in constant time and locked for a minute after five wrong attempts. Everything written by the agent or a shop is escaped and labelled as unchecked. Freezing the agent and refusing a purchase are the safe direction, so with a passkey they are one click. Unfreezing needs the passkey.

@@ -12,7 +12,16 @@ public record Mandate(
     private static final String TYPE = "payment-mandate+jwt";
 
     public String sign(PrivateKey userKey) {
-        ObjectNode claims = Json.object()
+        return Jws.sign(TYPE, claims(), userKey);
+    }
+
+    /** What the human's passkey signs. Rebuilt from the mandate at payment time, so neither can change alone. */
+    public String statement() {
+        return Json.write(Json.object().put("action", "approve").setAll(claims()));
+    }
+
+    private ObjectNode claims() {
+        return Json.object()
                 .put("jti", id)
                 .put("sub", purchaseId)
                 .put("aud", merchantId)
@@ -21,7 +30,6 @@ public record Mandate(
                 .put("max_amount", maxAmount)
                 .put("currency", currency)
                 .put("exp", expiresAt.getEpochSecond());
-        return Jws.sign(TYPE, claims, userKey);
     }
 
     public static Mandate verify(String token, PublicKey userKey) throws Jws.InvalidJwsException {

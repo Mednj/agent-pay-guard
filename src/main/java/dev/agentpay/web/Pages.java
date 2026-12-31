@@ -23,6 +23,7 @@ public final class Pages {
             DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.ENGLISH).withZone(ZONE);
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZONE);
     private static final int REFRESH_SECONDS = 5;
+    private static final String PASSKEY_ALERT = "<p class=\"alert\" id=\"passkey-alert\" role=\"alert\"></p>";
     private static final String STYLE = """
             :root{color-scheme:light dark;--bg:#f6f4f1;--card:#fff;--ink:#1f1b18;--soft:#6b625b;--line:#ddd6cf;
               --main:#8a4b22;--on-main:#fff;--bad:#a3261b;--good:#1d6b3a;--wait:#805500}
@@ -42,6 +43,7 @@ public final class Pages {
             dl{display:grid;grid-template-columns:auto 1fr;gap:.5rem 1rem;margin:0}
             dt{color:var(--soft)}dd{margin:0;text-align:right;overflow-wrap:anywhere}
             .max{font-size:1.25rem;font-weight:700}
+            .alert:empty{display:none}
             .soft{color:var(--soft);font-size:.9rem;margin:.25rem 0}
             .alert,.bad{color:var(--bad);font-weight:600}.good{color:var(--good);font-weight:600}
             .wait{color:var(--wait);font-weight:600}
@@ -85,6 +87,8 @@ public final class Pages {
     String dashboard(String alert) {
         String warning = alert.isEmpty() ? "" : "<p class=\"alert\" role=\"alert\">" + escape(alert) + "</p>";
         String body = "<div class=\"top\"><h1>Payment Guard</h1>" + agentControl() + "</div>" + warning
+                + "<p class=\"soft\">" + (service.passkey().isPresent() ? "You approve with your <a href=\"/passkey\">passkey</a>."
+                        : "You approve with a typed code. <a href=\"/passkey\">Use Windows Hello or another passkey</a>") + "</p>"
                 + purchases()
                 + "<div class=\"grid\">" + limits() + providers() + messages() + audit() + "</div>";
         // The page only refreshes while nobody can be typing a code in it.
@@ -95,6 +99,10 @@ public final class Pages {
 
     private String agentControl() {
         if (service.isFrozen()) {
+            if (service.passkey().isPresent()) {
+                return "<div class=\"inline\"><span class=\"bad\">Agent frozen</span><button data-base=\"/agent-control\""
+                        + " data-passkey=\"unfreeze\">Unfreeze with your passkey</button></div>" + PASSKEY_ALERT;
+            }
             return "<form class=\"inline\" method=\"post\" action=\"/agent-control/unfreeze\">"
                     + "<span class=\"bad\">Agent frozen</span>"
                     + "<input name=\"code\" type=\"password\" autocomplete=\"off\" aria-label=\"Approval code\""
@@ -199,6 +207,9 @@ public final class Pages {
             row(html, "Provider", payment.route(), "");
             row(html, "Approved", payment.attended() ? "By you, just before" : "In advance, within your limits", "");
         }
+        if (p.mandate() != null) {
+            row(html, "Signed by", p.proof() == null ? "The Guard, after your code" : "Your passkey", "");
+        }
         if (p.status() == Status.PENDING_APPROVAL) {
             row(html, "Approval valid for", r.validHours() + (r.validHours() == 1 ? " hour" : " hours"), "");
         }
@@ -250,7 +261,8 @@ public final class Pages {
                 + "<th>Detail</th></tr>" + rows + "</table></div></section>";
     }
 
-    private static String actions(Purchase p, String alert) {
+    private String actions(Purchase p, String alert) {
+        boolean passkey = service.passkey().isPresent();
         String buttons = switch (p.status()) {
             case PENDING_APPROVAL -> button(p, "approve", "Approve", "") + button(p, "reject", "Reject", "no");
             case CONFIRMATION_REQUIRED -> button(p, "retry", "Pay now", "") + button(p, "reject", "Cancel", "no");
@@ -266,6 +278,12 @@ public final class Pages {
         String help = p.status() == Status.PENDING_APPROVAL
                 ? "<p class=\"soft\">If the price is at or below the maximum, approving pays straight away. Otherwise the "
                         + "Guard keeps watching the price and buys within your limits.</p>" : "";
+        if (passkey) {
+            return "<form class=\"card\" method=\"post\">" + warning + PASSKEY_ALERT
+                    + (p.status() == Status.PENDING_APPROVAL ? "<p>Your passkey will sign <strong>this product, this shop, "
+                            + "this maximum and this duration</strong>. Changing any of them breaks the signature.</p>" : "")
+                    + help + "<div class=\"row\">" + buttons + "</div></form>";
+        }
         return "<form class=\"card\" method=\"post\">" + warning
                 + "<label for=\"code\">Approval code</label>"
                 + "<input id=\"code\" name=\"code\" type=\"password\" autocomplete=\"off\" required>"
@@ -273,9 +291,31 @@ public final class Pages {
                 + "<div class=\"row\">" + buttons + "</div></form>";
     }
 
-    private static String button(Purchase p, String action, String text, String style) {
+    private String button(Purchase p, String action, String text, String style) {
+        if (service.passkey().isPresent() && !action.equals("reject")) {
+            return "<button type=\"button\" class=\"" + style + "\" data-base=\"/purchases/" + escape(p.id())
+                    + "\" data-passkey=\"" + action + "\">" + text + " with your passkey</button>";
+        }
         return "<button class=\"" + style + "\" formaction=\"/purchases/" + escape(p.id()) + "/" + action + "\">" + text
                 + "</button>";
+    }
+
+    // ---- Passkey -------------------------------------------------------------------------------------------
+
+    String passkey(String alert) {
+        String warning = alert.isEmpty() ? "" : "<p class=\"alert\" role=\"alert\">" + escape(alert) + "</p>";
+        String body = service.passkey().isPresent()
+                ? "<h1>Your passkey is ready</h1><div class=\"card\"><p>From now on, only your passkey can approve a payment "
+                        + "or unfreeze the agent. The code in the Guard's window no longer does.</p>"
+                        + "<p class=\"soft\">Lost it? Restart the Guard with GUARD_RESET_PASSKEY=1. Purchases that it approved "
+                        + "and that are not paid yet will be refused.</p></div>"
+                : "<h1>Approve with a passkey</h1><form class=\"card\" id=\"register\" method=\"post\">" + warning + PASSKEY_ALERT
+                        + "<p>Use Windows Hello, Touch ID or a security key. Your fingerprint, face or PIN stays on your device. "
+                        + "The Guard only receives a public key.</p><label for=\"code\">Approval code, one last time</label>"
+                        + "<input id=\"code\" name=\"code\" type=\"password\" autocomplete=\"off\" required>"
+                        + "<p class=\"soft\">Shown in the Guard's console. Never give it to the agent.</p>"
+                        + "<div class=\"row\"><button>Create my passkey</button></div></form>";
+        return layout("Passkey", "", "", body + "<p><a href=\"/\">Dashboard</a></p>");
     }
 
     // ---- Shared --------------------------------------------------------------------------------------------
@@ -323,7 +363,7 @@ public final class Pages {
     private static String layout(String title, String head, String style, String body) {
         return "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
                 + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" + head + "<title>" + escape(title)
-                + " · Payment Guard</title><style>" + STYLE + "</style></head><body><main class=\"" + style + "\">" + body
+                + " · Payment Guard</title><style>" + STYLE + "</style><script src=\"/passkey.js\" defer></script></head><body><main class=\"" + style + "\">" + body
                 + "</main></body></html>";
     }
 
