@@ -8,9 +8,9 @@ In card terms: the agent can request a **card-not-present** purchase, but it goe
 
 **Demo project: test money only.** It refuses Stripe live keys. The demo shops and games are invented.
 
-[![One-minute demo: the agent proposes, the user approves with a passkey, the Guard buys when the price drops, refuses a prepaid card suggested by a shop page, and reverses a payment whose answer was lost](docs/demo.gif)](docs/demo.mp4)
+[![Animated film: an AI agent wants to shop. The user keeps the card, approves one purchase with a fingerprint, the Payment Guard checks the rules, the provider and the bank authorise it, a trick is declined, and a lost payment is reversed](docs/demo.gif)](docs/demo.mp4)
 
-*The one-minute demo, filmed from the real app with a scripted agent, a test passkey and test money. [Watch it as a video](docs/demo.mp4).*
+**[Watch it with sound](docs/demo.mp4)** (1 min 22 s)
 
 ![The agent proposes through the MCP server, you approve a maximum, the Payment Guard authorizes, and the payment switch pays through the Stripe sandbox or an ISO 8583 test card host](docs/architecture.png)
 
