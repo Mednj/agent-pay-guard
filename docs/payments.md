@@ -14,7 +14,7 @@ As in card payments, several parties say yes, and none relies on the others.
 
 ### Merchant categories
 
-Each shop is registered in the Guard with a merchant category code (MCC, ISO 18245). A shop cannot change its own. Allowed by default: 5734 software, 5815 digital media, 5816 digital games, 5942 books, 5945 toy and game shops. The demo shop that sells prepaid cards is 6540, stored value, and is refused.
+Each shop is registered in the Guard with a merchant category code (MCC, ISO 18245). A shop cannot change its own. Allowed by default: 5734 software, 5815 digital media, 5816 digital games, 5931 second-hand goods, 5942 books, 5945 toy and game shops. The demo shop that sells prepaid cards is 6540, stored value, and is refused.
 
 ### When the user is not present
 

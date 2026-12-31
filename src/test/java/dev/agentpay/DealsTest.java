@@ -19,7 +19,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
-/** Runs against a local imitation of the PS5 Deal Watcher feed. */
+/** Runs against a local imitation of the Deals Watcher feed. */
 public class DealsTest {
     private static final String LINK = "https://www.vinted.fr/items/7";
 
@@ -38,12 +38,12 @@ public class DealsTest {
         watcher = Http.start("127.0.0.1", 0, request -> {
             authorization = request.header("authorization");
             return new Http.Response(status, "application/json", "{\"deals\":[{\"id\":\"deal-7\",\"title\":\"Astro Bot PS5\","
-                    + "\"game\":\"Astro Bot\",\"source\":\"vinted\",\"condition\":\"used\",\"shipping_known\":false,"
+                    + "\"watch\":\"Astro Bot\",\"source\":\"vinted\",\"condition\":\"used\",\"shipping_known\":false,"
                     + "\"price_cents\":" + price + ",\"url\":\"" + url + "\"}]}");
         });
         Deals deals = new Deals(URI.create("http://127.0.0.1:" + watcher.port()), "secret", clock);
-        shop = Http.start("127.0.0.1", 0, new Shop("ps5-deals", deals, key, clock));
-        client = new ShopClient("ps5-deals", "PS5 Deal Watcher", "5945",
+        shop = Http.start("127.0.0.1", 0, new Shop("deals-watcher", deals, key, clock));
+        client = new ShopClient("deals-watcher", "Deals Watcher", "5931",
                 URI.create("http://127.0.0.1:" + shop.port()), key.getPublic());
     }
 

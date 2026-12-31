@@ -20,9 +20,9 @@ public record Policy(
         Set<String> allowedMccs, long maxUnattended, long maxUnattendedTotal, int maxPriceDropPercent,
         int maxPendingApprovals, int maxProposalsPerHour, Duration maxMandateLife) {
 
-    /** 5734 software, 5815 digital media, 5816 digital games, 5942 books, 5945 hobby, toy and game shops. */
+    /** 5734 software, 5815 digital media, 5816 digital games, 5931 second-hand, 5942 books, 5945 toy and game shops. */
     public static final Policy DEFAULT = new Policy("eur", 100_00, 150_00, 300_00, 3,
-            Set.of("5734", "5815", "5816", "5942", "5945"), 50_00, 80_00, 80, 5, 30, Duration.ofDays(30));
+            Set.of("5734", "5815", "5816", "5931", "5942", "5945"), 50_00, 80_00, 80, 5, 30, Duration.ofDays(30));
 
     /** What has already happened, counted by the caller. Unresolved payments count as spent. */
     public record Usage(long spentLast24Hours, long spentLast30Days, int purchasesLast24Hours,
