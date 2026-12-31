@@ -26,7 +26,7 @@ In card terms: the agent can request a **card-not-present** purchase, but it goe
 | What if a provider is down? | The switch tries the next one, but only when nothing was charged |
 | Can anyone check afterwards? | Every decision and every rule result is in a hash-chained log |
 
-The attack suite plays **26 attacks** against a running Guard, and the build fails if one works: [results](docs/security.md).
+The adversarial regression suite checks **26 defined scenarios** against a running Guard in CI. The build fails when a scenario does not meet its expected outcome. These checks cover the documented threat model, not every possible attack: [test scope and results](docs/security.md), [known limits](#known-limits).
 
 ![Dashboard with purchases, refusal codes, limits, the payment switch, ISO 8583 messages and the audit log](docs/dashboard.png)
 
