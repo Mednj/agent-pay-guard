@@ -101,11 +101,21 @@ Two purchases approved in the Guard, as they appear in the Stripe sandbox. Claud
 
 ![Stripe sandbox payments list: Tidal Racer (PS5) for 19.99 EUR and Orbit Salvage (PS5) for 27.99 EUR, both succeeded with the test card ending in 4242](docs/stripe-payments.png)
 
-## Real offers from PS5 Deal Watcher
+## Real offers from Deals Watcher
 
-[PS5 Deal Watcher](https://github.com/Mednj/ps5-deal-watcher) is my app that finds PS5 games on Dealabs, Leboncoin, Vinted and Easy Cash. Set `DEALS_URL` and `DEALS_TOKEN`, and its current deals become a shop in the Guard. The agent can also list them through that app's own MCP server.
+[Deals Watcher](https://github.com/Mednj/deals-watcher) is my app that finds deals on anything I search for on Leboncoin, Vinted and Dealabs. Connected to the Guard, its current deals become a shop, so the agent works with real offers.
 
-The Guard follows the real price and pays **with test money**. These sellers cannot be paid through a sandbox, so the order says so and gives you the original link, where you buy it yourself. If the watcher stops answering, nothing is bought at an old price.
+1. In Deals Watcher, open **Settings, AI agent** and click **Create a key**.
+2. Save the address and the key. On Windows, in a new terminal, then restart the Guard:
+
+```
+setx DEALS_URL "https://your-deals-watcher-address"
+setx DEALS_TOKEN "the key"
+```
+
+Try: *"Show me my current deals, and propose the best one under 30 euros."*
+
+The Guard follows the real price and pays **with test money**. These sellers cannot be paid through a sandbox, so the order says so and gives you the original link, where you buy it yourself. If Deals Watcher stops answering, nothing is bought at an old price.
 
 ## Settings
 
@@ -115,7 +125,7 @@ The Guard follows the real price and pays **with test money**. These sellers can
 | `STRIPE_PAYMENT_MODE` | `card` (or `shared_token`) |
 | `STRIPE_TEST_PAYMENT_METHOD` | `pm_card_visa`. Use `pm_card_visa_chargeDeclined` to see a refusal |
 | `TEST_CARD` | `active` (or `low-balance`, `blocked`, `expired`), for the card host |
-| `DEALS_URL`, `DEALS_TOKEN` | none: PS5 Deal Watcher is off |
+| `DEALS_URL`, `DEALS_TOKEN` | none: Deals Watcher is off |
 | `WATCH_SECONDS` | `30`, between two price checks |
 | `GUARD_APPROVAL_CODE` | random at each start. Used until there is a passkey |
 | `GUARD_RESET_PASSKEY` | none. `1` removes the passkey at start-up |
@@ -162,7 +172,7 @@ For the full chain, start the Guard with an empty data folder, `GUARD_APPROVAL_C
 | `gateway/StripeGateway.java` | Stripe sandbox |
 | `iso/` | ISO 8583 messages, client and test card host |
 | `web/` | Pages, agent API and signature checks |
-| `shop/` | Demo shops and the PS5 Deal Watcher feed |
+| `shop/` | Demo shops and the Deals Watcher feed |
 | `mcp-server/` | The agent's tools |
 
 ## Next

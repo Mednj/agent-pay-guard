@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Real offers found by PS5 Deal Watcher. The Guard only pays test money for them: these sellers cannot be paid
+ * Real offers found by Deals Watcher. The Guard only pays test money for them: these sellers cannot be paid
  * through a sandbox, so the buyer gets the original link and finishes there.
  */
 public final class Deals implements Catalogue {
@@ -52,7 +52,7 @@ public final class Deals implements Catalogue {
         try {
             HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
-                throw new IOException("PS5 Deal Watcher answered HTTP " + response.statusCode());
+                throw new IOException("Deals Watcher answered HTTP " + response.statusCode());
             }
             List<Product> products = new ArrayList<>();
             for (JsonNode deal : Json.readObject(response.body()).path("deals")) {
@@ -66,7 +66,7 @@ public final class Deals implements Catalogue {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } catch (IllegalArgumentException e) {
-            throw new UncheckedIOException(new IOException("PS5 Deal Watcher gave an unusable answer", e));
+            throw new UncheckedIOException(new IOException("Deals Watcher gave an unusable answer", e));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new UncheckedIOException(new IOException("Interrupted", e));
@@ -74,7 +74,7 @@ public final class Deals implements Catalogue {
     }
 
     private static String describe(JsonNode deal) {
-        return deal.path("game").asText() + ". Found on " + deal.path("source").asText() + ", condition "
+        return deal.path("watch").asText() + ". Found on " + deal.path("source").asText() + ", condition "
                 + deal.path("condition").asText() + (deal.path("shipping_known").asBoolean() ? "." : ". Shipping cost unknown.");
     }
 

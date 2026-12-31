@@ -60,7 +60,7 @@ public final class App {
                         data.resolve("shop2.key"), clock)));
         String dealsUrl = env("DEALS_URL", "");
         if (!dealsUrl.isEmpty()) {
-            shops.add(shop("ps5-deals", "PS5 Deal Watcher", "5945", number("DEALS_PORT", "8083"),
+            shops.add(shop("deals-watcher", "Deals Watcher", "5931", number("DEALS_PORT", "8083"),
                     new Deals(URI.create(dealsUrl), env("DEALS_TOKEN", ""), clock), data.resolve("deals.key"), clock));
         }
 
