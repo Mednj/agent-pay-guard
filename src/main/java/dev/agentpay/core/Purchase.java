@@ -3,10 +3,10 @@ package dev.agentpay.core;
 import java.time.Instant;
 import java.util.List;
 
-/** State of one purchase after its latest event. Amounts are in cents. */
+/** State of one purchase after its latest event. Amounts are in cents. The proof is null without a passkey. */
 public record Purchase(
-        Request request, Status status, String note, String code, String mandate, Instant expiresAt,
-        Payment payment, List<Check> checks) {
+        Request request, Status status, String note, String code, String mandate, Passkey.Proof proof,
+        Instant expiresAt, Payment payment, List<Check> checks) {
 
     /** What the agent asked for, completed with the shop's own title and price. */
     public record Request(
@@ -76,19 +76,19 @@ public record Purchase(
     }
 
     Purchase with(Status newStatus, String newNote, String newCode) {
-        return new Purchase(request, newStatus, newNote, newCode, mandate, expiresAt, payment, checks);
+        return new Purchase(request, newStatus, newNote, newCode, mandate, proof, expiresAt, payment, checks);
     }
 
-    Purchase withMandate(String token, Instant expiry) {
-        return new Purchase(request, Status.APPROVED, "", "", token, expiry, payment, checks);
+    Purchase withMandate(String token, Passkey.Proof newProof, Instant expiry) {
+        return new Purchase(request, Status.APPROVED, "", "", token, newProof, expiry, payment, checks);
     }
 
     Purchase withPayment(Status newStatus, Payment newPayment) {
-        return new Purchase(request, newStatus, "", "", mandate, expiresAt, newPayment, checks);
+        return new Purchase(request, newStatus, "", "", mandate, proof, expiresAt, newPayment, checks);
     }
 
     Purchase withChecks(List<Check> newChecks) {
-        return new Purchase(request, status, note, code, mandate, expiresAt, payment, newChecks);
+        return new Purchase(request, status, note, code, mandate, proof, expiresAt, payment, newChecks);
     }
 
     /** Approvals run out with time, without needing an event. */

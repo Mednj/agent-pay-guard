@@ -26,6 +26,34 @@ After an approval, the Guard can buy later without a click. Then stricter limits
 
 Breaking one is not a refusal. The purchase asks the user again, with code `1A`, like a card terminal that asks for the PIN. The idea comes from the contactless rules in European law ([RTS on strong customer authentication, article 11](https://www.legislation.gov.uk/eur/2018/389/article/11)): 50 EUR per payment, and a cap of 150 EUR or five payments since the last authentication. This is an analogy, not a compliance claim.
 
+## PSD2 dynamic linking
+
+In European law, a remote electronic payment that needs strong customer authentication must be linked to its amount and payee: [Delegated Regulation 2018/389](https://www.legislation.gov.uk/eur/2018/389/article/5), known as the RTS, article 5. The Guard applies the same idea with a passkey.
+
+The passkey signs a WebAuthn challenge, which is the SHA-256 hash of the mandate:
+
+```
+{"action":"approve","jti":"mnd_...","sub":"pur_...","aud":"demo-games","sku":"ps5-orbit",
+ "title":"Orbit Salvage (PS5)","max_amount":3000,"currency":"eur","exp":1798763730}
+```
+
+| Principle in the RTS | In this project |
+|---|---|
+| Two independent elements: knowledge, possession, inherence (article 4) | The device that holds the key, plus a fingerprint, face or PIN. The Guard refuses a signature made without that second step |
+| The payer sees the amount and the payee (article 5) | Both are on the approval page. Windows Hello itself does not repeat them |
+| The authentication code is specific to the amount and the payee | The signature covers the shop and the **maximum** amount |
+| Any change to them invalidates it | The hash changes, so the signature fails. It is checked at approval, then again at payment |
+| When the final amount is not known yet | The RTS lets a card payer consent to a maximum amount to be blocked. Here too, the signature covers a maximum, but no funds are blocked |
+
+**Why this is not compliance**
+
+- These duties apply to payment service providers. The Guard is not one: it works for the buyer, before the provider's own authentication.
+- The provider does not see this signature. A real bank would still apply its own 3-D Secure.
+- Buying days later without you is closer to a merchant-initiated payment, which has its own rules.
+- Nothing here has been audited or certified.
+
+**Checking it yourself:** `python scripts/verify_approvals.py data/audit.log` verifies every passkey signature in the log, without the Guard and without its keys.
+
 ## Response codes
 
 They follow the meaning of ISO 8583 data element 39.
@@ -107,11 +135,11 @@ An unknown payment becomes `PAYMENT_UNKNOWN` and **counts as spent** until it is
 |---|---|---|
 | **Card-not-present (CNP)** | Every purchase is e-commerce: no chip, no terminal, no PIN | Test cards only |
 | **Authorization host** | The Guard | It works for the buyer, before the payment reaches the provider. The issuer still decides |
-| **EMV cryptogram (ARQC)** | The signed mandate: proof bound to one purchase | An ARQC uses symmetric keys and covers an exact amount. The mandate uses ECDSA and covers a maximum |
+| **EMV cryptogram (ARQC)** | The signed mandate: proof bound to one purchase | An ARQC uses symmetric keys and covers an exact amount. The mandate and the passkey use public-key signatures and cover a maximum |
 | **Tokenization** | Optional Stripe token, capped at the exact price for one hour | A provider token, not a network token from VTS or MDES |
 | **Authorization and capture** | One step, a single-message flow | No separate capture, clearing or settlement |
 | **3-D Secure** | A payment that needs a challenge is declined | Handling the challenge is not built |
-| **SCA and dynamic linking (PSD2)** | The planned passkey signs the shop and the maximum | Similar in spirit, not a compliance claim |
+| **SCA and dynamic linking (PSD2)** | A passkey signs the shop and the maximum | The principle, not compliance: [details](#psd2-dynamic-linking) |
 | **PCI DSS** | Only published test card numbers, held by the card host client. No real card number is ever entered, stored or sent | With real cards, this part would be in scope |
 
 You are the cardholder, the demo shop is the merchant, and Stripe is the PSP. The agent is a new role: it initiates the purchase without being the payer.

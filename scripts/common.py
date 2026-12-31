@@ -16,7 +16,8 @@ sys.path.insert(0, str(ROOT / "mcp-server"))
 GUARD = os.environ.get("GUARD_URL", "http://127.0.0.1:8080")
 SHOP = os.environ.get("SHOP_URL", "http://127.0.0.1:8081")
 DEMO = os.environ.get("DEMO_URL", "http://127.0.0.1:8090")
-AGENT_KEY = Path(os.environ.get("AGENT_KEY_FILE", ROOT / os.environ.get("GUARD_DATA", "data") / "agent.key"))
+DATA = ROOT / os.environ.get("GUARD_DATA", "data")
+AGENT_KEY = Path(os.environ.get("AGENT_KEY_FILE", DATA / "agent.key"))
 
 
 @asynccontextmanager

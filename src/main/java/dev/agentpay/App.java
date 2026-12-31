@@ -70,19 +70,25 @@ public final class App {
         PurchaseService service = new PurchaseService(shops, policy, paymentSwitch, log,
                 Keys.loadOrCreate(data.resolve("user.key"), "EC"), clock);
 
+        if (env("GUARD_RESET_PASSKEY", "").equals("1")) {
+            service.removePasskey();
+            System.out.println("Passkey removed. Restart without GUARD_RESET_PASSKEY");
+        }
         AgentAuth agentAuth = new AgentAuth(
                 Map.of(AGENT_ID, Keys.loadOrCreate(data.resolve("agent.key"), "Ed25519").getPublic()), clock);
         String code = env("GUARD_APPROVAL_CODE", ApprovalCode.random());
         Map<String, String> shopUrls = new LinkedHashMap<>();
         shops.forEach(s -> shopUrls.put(s.id(), s.baseUrl().toString()));
         Http.start(HOST, guardPort, new GuardApi(service, new ApprovalCode(code, clock), agentAuth,
-                new Pages(service, paymentSwitch, isoTrace, log), shopUrls, guardPort));
+                new Pages(service, paymentSwitch, isoTrace, log), shopUrls, guardPort,
+                data.toAbsolutePath().normalize().toString(), clock));
         startDemoControls(number("DEMO_PORT", "8090"), issuer);
         watchPrices(service, number("WATCH_SECONDS", "30"));
 
-        System.out.println("Payment Guard   http://" + HOST + ":" + guardPort);
+        System.out.println("Payment Guard   http://localhost:" + guardPort);
         shopUrls.forEach((id, url) -> System.out.println("Shop            " + url + "/products (" + id + ")"));
         paymentSwitch.routes().forEach(r -> System.out.println("Payments        " + r.name() + " (no real money)"));
+        System.out.println("Approval        " + (service.passkey().isPresent() ? "with your passkey" : "with the code below"));
         System.out.println("Approval code   " + (System.getenv("GUARD_APPROVAL_CODE") == null ? code : "from GUARD_APPROVAL_CODE"));
     }
 

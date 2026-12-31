@@ -46,6 +46,7 @@ public final class PurchaseService {
     private final Clock clock;
     private Instant lastHumanApproval = Instant.MIN;
     private boolean frozen;
+    private Passkey passkey;
 
     public record Proposal(Purchase purchase, Optional<Decline> decline) {}
 
@@ -166,18 +167,77 @@ public final class PurchaseService {
 
     // ---- Human side ----------------------------------------------------------------------------------------
 
-    /** Signs the mandate, then buys at once if the price allows it. */
+    public synchronized Optional<Passkey> passkey() {
+        return Optional.ofNullable(passkey);
+    }
+
+    /** From now on, only this passkey can approve. */
+    public synchronized void addPasskey(Passkey added) {
+        if (passkey != null) {
+            throw new ConflictException("A passkey is already registered");
+        }
+        record(added.write(Json.object().put("at", clock.millis()).put("type", "PASSKEY_ADDED")));
+    }
+
+    /** For a lost passkey. Approvals that it signed stop working. */
+    public synchronized void removePasskey() {
+        if (passkey != null) {
+            record(Json.object().put("at", clock.millis()).put("type", "PASSKEY_REMOVED"));
+        }
+    }
+
+    /** What the human is about to approve. Nothing is recorded yet. */
+    public synchronized Mandate draftMandate(String id) {
+        Purchase p = require(id, Status.PENDING_APPROVAL);
+        // Whole seconds, because that is what the mandate stores.
+        Instant expiry = Instant.ofEpochSecond(clock.instant().plus(Duration.ofHours(p.request().validHours())).getEpochSecond());
+        return new Mandate("mnd_" + UUID.randomUUID(), id, p.merchantId(), p.request().sku(), p.title(), p.maxAmount(),
+                p.currency(), expiry);
+    }
+
+    /** Approval with the code, as long as there is no passkey. Then buys at once if the price allows it. */
     public Purchase approve(String id) {
         synchronized (this) {
-            Purchase p = require(id, Status.PENDING_APPROVAL);
-            Instant expiry = clock.instant().plus(Duration.ofHours(p.request().validHours()));
-            Mandate mandate = new Mandate("mnd_" + UUID.randomUUID(), id, p.merchantId(), p.request().sku(),
-                    p.title(), p.maxAmount(), p.currency(), expiry);
-            record(event("APPROVED", id)
-                    .put("mandate", mandate.sign(userKey.getPrivate()))
-                    .put("expires_at", expiry.getEpochSecond()));
+            if (passkey != null) {
+                throw new ConflictException("Approve with your passkey");
+            }
+            recordApproval(draftMandate(id), null);
         }
         return buy(id, true);
+    }
+
+    /** Approval with a passkey that signed exactly this mandate. */
+    public Purchase approve(Mandate mandate, Passkey.Proof proof) {
+        synchronized (this) {
+            require(mandate.purchaseId(), Status.PENDING_APPROVAL);
+            if (!signedByHuman(mandate, proof)) {
+                throw new ConflictException("The passkey did not sign this approval");
+            }
+            recordApproval(mandate, proof);
+        }
+        return buy(mandate.purchaseId(), true);
+    }
+
+    private void recordApproval(Mandate mandate, Passkey.Proof proof) {
+        ObjectNode event = event("APPROVED", mandate.purchaseId())
+                .put("mandate", mandate.sign(userKey.getPrivate()))
+                .put("expires_at", mandate.expiresAt().getEpochSecond());
+        if (proof != null) {
+            event.set("passkey", proof.write());
+        }
+        record(event);
+    }
+
+    private boolean signedByHuman(Mandate mandate, Passkey.Proof proof) {
+        if (passkey == null || proof == null) {
+            return false;
+        }
+        try {
+            passkey.verify(proof, Passkey.challenge(mandate.statement()));
+            return true;
+        } catch (Passkey.InvalidPasskeyException e) {
+            return false;
+        }
     }
 
     public synchronized Purchase reject(String id) {
@@ -259,6 +319,12 @@ public final class PurchaseService {
             }
             Instant now = clock.instant();
             List<Check> checks = new ArrayList<>(policy.binding(mandate, quote, now));
+            if (p.proof() != null) {
+                boolean signed = signedByHuman(mandate, p.proof());
+                checks.add(Check.of(Layer.MANDATE, "human-signature", signed, signed
+                        ? "Your passkey signed this product, shop, maximum and expiry"
+                        : "No valid passkey signature for this approval", Decline.Code.SECURITY_VIOLATION));
+            }
             if (Check.firstFailure(checks).isEmpty() && quote.amount() > mandate.maxAmount()) {
                 return postpone(id, "Current price " + Money.format(quote.amount(), quote.currency())
                         + " is above your maximum");
@@ -488,6 +554,10 @@ public final class PurchaseService {
             frozen = type.equals("AGENT_FROZEN");
             return;
         }
+        if (type.equals("PASSKEY_ADDED") || type.equals("PASSKEY_REMOVED")) {
+            passkey = type.equals("PASSKEY_ADDED") ? Passkey.read(e) : null;
+            return;
+        }
         String id = Json.text(e, "purchase");
         String note = e.path("note").asText("");
         String code = e.path("code").asText("");
@@ -496,7 +566,7 @@ public final class PurchaseService {
                     Json.text(e, "merchant"), Json.text(e, "sku"), Json.text(e, "title"),
                     Json.wholeNumber(e, "price_seen"), Json.wholeNumber(e, "max_amount"), Json.text(e, "currency"),
                     e.path("agent_reason").asText(""), at, Json.wholeNumber(e, "valid_hours"));
-            purchases.put(id, new Purchase(request, Status.PENDING_APPROVAL, "", "", null,
+            purchases.put(id, new Purchase(request, Status.PENDING_APPROVAL, "", "", null, null,
                     Instant.ofEpochSecond(Json.wholeNumber(e, "approve_before")), null, List.of()));
             return;
         }
@@ -507,7 +577,7 @@ public final class PurchaseService {
         Payment pay = p.payment();
         purchases.put(id, switch (type) {
             case "CHECKED" -> p.withChecks(Check.read(e.path("checks")));
-            case "APPROVED" -> p.withMandate(Json.text(e, "mandate"),
+            case "APPROVED" -> p.withMandate(Json.text(e, "mandate"), Passkey.Proof.read(e.path("passkey")),
                     Instant.ofEpochSecond(Json.wholeNumber(e, "expires_at")));
             case "CONFIRMED" -> p;
             case "REJECTED" -> p.with(Status.REJECTED, "You said no", "");

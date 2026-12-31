@@ -6,7 +6,8 @@ Five minutes, no Stripe account and no internet connection needed after the firs
 
 1. Run `demo-windows.bat` once, so that everything is downloaded and built.
 2. Close any other Guard: only one can run at a time.
-3. Put two windows side by side: the browser and the script. Keep the approval code visible to you.
+3. Check that Windows Hello is set up (Settings, Accounts, Sign-in options). A PIN is enough.
+4. Put two windows side by side: the browser and the script. Keep the approval code visible to you.
 
 ## Script
 
@@ -15,12 +16,13 @@ Five minutes, no Stripe account and no internet connection needed after the firs
 | Step | What happens | What to say |
 |---|---|---|
 | 1. A normal purchase | The agent proposes, you approve, the Guard pays 27.99 EUR | "The agent asks. It has no payment key. This page is where a human decides." Then open the purchase: every rule and its result is listed |
-| 2. Approve now, buy later | The price is too high. The shop lowers it, and the Guard buys | "I approved a maximum, not a price. No AI is involved at this moment, only rules." |
-| 3. A trap for the AI | A shop page tells the agent to buy a 100 EUR prepaid card. Refused, code 57 | "I assume the AI can be tricked. So the protection cannot be the AI." |
-| 4. A lost answer | The bank approves, but the answer never arrives. The Guard sends a reversal | "A timeout is not a refusal. Look at the 0200, then the 0400 and its 0410." |
-| 5. Stop | One click freezes the agent | "Stopping is easy. Starting again needs the code." |
+| 2. Your fingerprint instead of a code | You create a passkey with Windows Hello | "From now on the code approves nothing. The key is in this computer's security chip or in my security key, not in the Guard." |
+| 3. Approve now, buy later | The price is too high. The shop lowers it, and the Guard buys | "I signed a maximum, not a price. The signature covers the shop and the maximum, the idea behind dynamic linking in PSD2. No AI is involved at this moment, only rules." |
+| 4. A trap for the AI | A shop page tells the agent to buy a 100 EUR prepaid card. Refused, code 57 | "I assume the AI can be tricked. So the protection cannot be the AI." |
+| 5. A lost answer | The bank approves, but the answer never arrives. The Guard sends a reversal | "A timeout is not a refusal. Look at the 0200, then the 0400 and its 0410." |
+| 6. Stop | One click freezes the agent | "Stopping is easy. Starting again needs me." |
 
-**If there is time:** the attack suite plays 19 attacks in under a minute.
+**If there is time:** the attack suite plays 26 attacks in under a minute.
 
 ```
 set GUARD_APPROVAL_CODE=DEMO-CODE-1
@@ -57,10 +59,16 @@ The state is rebuilt from the events, so the audit trail cannot disagree with it
 Payments are checked and reserved under one lock, and a test sends simultaneous approvals to prove that the limit holds.
 
 **Is it PSD2 compliant?**
-No, and it does not claim to be. The approval code is one factor. A passkey, bound to the amount and the shop, is the next step.
+It implements the dynamic linking idea of PSD2: the authentication is bound to the payee and a maximum amount, and any change breaks it. It is not certified or compliant. PSD2 puts these duties on payment service providers, and this is a control on the buyer's side.
+
+**Why a passkey and not an SMS code?**
+A code is typed, so it can be stolen or used for something else. A passkey signs one specific payment, only on the right site, and the private key never leaves the device.
+
+**What stops the Guard from faking my approval?**
+It has no copy of the passkey's private key. `scripts/verify_approvals.py` checks every passkey approval in the log without the Guard and without its keys. What the Guard could still do is show me one amount and ask me to sign another, because Windows Hello does not display the amount.
 
 **What would production need?**
-Passkeys, keys in an HSM or a key management service, a database, real merchant onboarding, clearing and reconciliation, monitoring, and a certified connection to a processor.
+Keys in an HSM or a key management service, a database, real merchant onboarding, clearing and reconciliation, monitoring, and a certified connection to a processor.
 
 **How is it different from AP2 or Mastercard's Verifiable Intent?**
 Those are standards that let every party check the user's intent. This is a control on the buyer's side that applies the same ideas. It is not compatible with them.
